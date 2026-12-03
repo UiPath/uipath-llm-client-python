@@ -116,8 +116,12 @@ jobs:
       - name: Install dependencies
         run: uv sync --dev --all-extras
 
+      # The environment was synced in the previous step; --no-sync/--locked/--no-build
+      # keep `uv run` from re-resolving or building anything here. No terminal coverage
+      # report: writing the large table to the runner's non-blocking stdout can fail with
+      # BlockingIOError after the tests pass, and Sonar only needs the XML.
       - name: Run tests with coverage
-        run: uv run pytest tests --cov --cov-report=xml --cov-report=term
+        run: uv run --locked --no-build --no-sync pytest tests --cov --cov-report=xml
 
       - name: Upload coverage XML report
         if: always()

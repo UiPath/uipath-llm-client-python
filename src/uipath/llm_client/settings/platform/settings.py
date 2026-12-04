@@ -13,7 +13,7 @@ from uipath.platform.common import (
     resolve_service_url,
 )
 from uipath.platform.common._config import UiPathConfig
-from uipath.platform.common.constants import (
+from uipath.platform.constants import (
     ENV_BASE_URL,
     ENV_FOLDER_KEY,
     ENV_JOB_KEY,
@@ -212,7 +212,7 @@ class PlatformBaseSettings(UiPathBaseSettings):
         """Build authentication and routing headers for API requests.
 
         Mirrors the platform-wide header convention (see
-        ``uipath.platform.common.constants``): routing headers come from the
+        ``uipath.platform.constants``): routing headers come from the
         configured org/tenant, tracing headers come from pydantic fields
         (which pull from env vars), and licensing context is read dynamically
         from ``UiPathConfig`` at call time so updates are picked up without

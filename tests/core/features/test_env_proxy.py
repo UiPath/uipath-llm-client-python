@@ -1,6 +1,7 @@
 """Tests for proxy handling of the default retry transport."""
 
 import threading
+import urllib.request
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -28,6 +29,9 @@ _NO_DELAY = {"initial_delay": 0, "max_delay": 0, "jitter": 0}
 def clean_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in _PROXY_VARS:
         monkeypatch.delenv(name, raising=False)
+    # httpx falls back to OS proxy settings (Windows registry, macOS System
+    # Configuration) when no proxy env var is set; read only the environment.
+    monkeypatch.setattr("httpx._utils.getproxies", urllib.request.getproxies_environment)
 
 
 def _mount_transports(client: httpx.Client | httpx.AsyncClient) -> dict[str, object]:
@@ -83,11 +87,11 @@ def flaky_forward_proxy() -> Iterator[_ForwardProxy]:
 class TestTransportSetup:
     def test_sync_env_proxy_mounts_retry_transports(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-        client = UiPathHttpxClient(max_retries=2)
-        mounts = _mount_transports(client)
-        assert isinstance(mounts["https://"], RetryableHTTPTransport)
-        assert mounts["https://"].retryer is not None  # type: ignore[attr-defined]
-        assert isinstance(client._transport, RetryableHTTPTransport)
+        with UiPathHttpxClient(max_retries=2) as client:
+            mounts = _mount_transports(client)
+            assert isinstance(mounts["https://"], RetryableHTTPTransport)
+            assert mounts["https://"].retryer is not None  # type: ignore[attr-defined]
+            assert isinstance(client._transport, RetryableHTTPTransport)
 
     async def test_async_env_proxy_mounts_retry_transports(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
@@ -105,29 +109,31 @@ class TestTransportSetup:
         monkeypatch.setenv(
             "NO_PROXY", "internal.example.com,.corp.example.com,10.0.0.0/8,localhost"
         )
-        assert set(_mount_transports(UiPathHttpxClient())) == set(_mount_transports(httpx.Client()))
+        with UiPathHttpxClient() as client, httpx.Client() as plain:
+            assert set(_mount_transports(client)) == set(_mount_transports(plain))
 
     def test_no_proxy_entries_are_direct(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
         monkeypatch.setenv("NO_PROXY", "internal.example.com")
-        client = UiPathHttpxClient()
-        assert client._transport_for_url(httpx.URL("https://internal.example.com")) is (
-            client._transport
-        )
-        assert client._transport_for_url(httpx.URL("https://other.example.com")) is not (
-            client._transport
-        )
+        with UiPathHttpxClient() as client:
+            assert client._transport_for_url(httpx.URL("https://internal.example.com")) is (
+                client._transport
+            )
+            assert client._transport_for_url(httpx.URL("https://other.example.com")) is not (
+                client._transport
+            )
 
     def test_no_proxy_wildcard_disables_proxy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
         monkeypatch.setenv("NO_PROXY", "*")
-        assert _mount_transports(UiPathHttpxClient()) == {}
+        with UiPathHttpxClient() as client:
+            assert _mount_transports(client) == {}
 
     def test_trust_env_false_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-        client = UiPathHttpxClient(trust_env=False)
-        assert _mount_transports(client) == {}
-        assert isinstance(client._transport, RetryableHTTPTransport)
+        with UiPathHttpxClient(trust_env=False) as client:
+            assert _mount_transports(client) == {}
+            assert isinstance(client._transport, RetryableHTTPTransport)
 
     async def test_async_trust_env_false_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
@@ -138,35 +144,43 @@ class TestTransportSetup:
     def test_explicit_transport_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
         custom = httpx.HTTPTransport()
-        client = UiPathHttpxClient(transport=custom)
-        assert client._transport is custom
-        assert _mount_transports(client) == {}
+        with UiPathHttpxClient(transport=custom) as client:
+            assert client._transport is custom
+            assert _mount_transports(client) == {}
 
     def test_explicit_proxy_wins_over_env(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-        client = UiPathHttpxClient(proxy="http://127.0.0.1:4000")
-        mounts = _mount_transports(client)
-        assert set(mounts) == {"all://"}
-        assert isinstance(mounts["all://"], RetryableHTTPTransport)
+        with UiPathHttpxClient(proxy="http://127.0.0.1:4000") as client:
+            mounts = _mount_transports(client)
+            assert set(mounts) == {"all://"}
+            assert isinstance(mounts["all://"], RetryableHTTPTransport)
 
     def test_explicit_mounts_are_kept(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
         custom = httpx.HTTPTransport()
-        client = UiPathHttpxClient(mounts={"https://": custom})
-        assert _mount_transports(client)["https://"] is custom
+        with UiPathHttpxClient(mounts={"https://": custom}) as client:
+            assert _mount_transports(client)["https://"] is custom
 
     def test_settings_reach_retry_transport(self, monkeypatch: pytest.MonkeyPatch):
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-        client = UiPathHttpxClient(limits=httpx.Limits(max_connections=3), http1=False)
-        for transport in (client._transport, _mount_transports(client)["https://"]):
-            pool = transport._pool  # type: ignore[attr-defined]
-            assert pool._max_connections == 3
-            assert pool._http1 is False
+        with UiPathHttpxClient(limits=httpx.Limits(max_connections=3), http1=False) as client:
+            for transport in (client._transport, _mount_transports(client)["https://"]):
+                pool = transport._pool  # type: ignore[attr-defined]
+                assert pool._max_connections == 3
+                assert pool._http1 is False
 
     def test_no_env_proxy_means_no_mounts(self):
-        client = UiPathHttpxClient()
-        assert _mount_transports(client) == {}
-        assert isinstance(client._transport, RetryableHTTPTransport)
+        with UiPathHttpxClient() as client:
+            assert _mount_transports(client) == {}
+            assert isinstance(client._transport, RetryableHTTPTransport)
+
+    def test_os_proxy_is_used_like_plain_httpx(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr("httpx._utils.getproxies", lambda: {"https": "http://127.0.0.1:3128"})
+        with UiPathHttpxClient() as client, httpx.Client() as plain:
+            mounts = _mount_transports(client)
+            assert set(mounts) == set(_mount_transports(plain)) == {"https://"}
+            assert isinstance(mounts["https://"], RetryableHTTPTransport)
+            assert isinstance(client._transport, RetryableHTTPTransport)
 
 
 class TestThroughForwardProxy:

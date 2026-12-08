@@ -687,13 +687,6 @@ class TestUiPathHttpxAsyncClientSend:
         from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient
         from uipath.llm_client.utils.dollar_cost import get_captured_dollar_cost
 
-        client = UiPathHttpxAsyncClient(base_url="https://example.com")
-        request = Request(
-            "POST",
-            "https://example.com/test",
-            headers={INCLUDE_ASSOCIATED_DOLLAR_COST_HEADER: "true"},
-        )
-
         async def handler(request: Request) -> Response:
             return Response(
                 200,
@@ -702,7 +695,15 @@ class TestUiPathHttpxAsyncClientSend:
                 content=b'{"associated_dollar_cost": 0.002145}',
             )
 
-        client._transport = MockTransport(handler)
+        client = UiPathHttpxAsyncClient(
+            base_url="https://example.com", transport=MockTransport(handler)
+        )
+        request = Request(
+            "POST",
+            "https://example.com/test",
+            headers={INCLUDE_ASSOCIATED_DOLLAR_COST_HEADER: "true"},
+        )
+
         await client.send(request, stream=False)
         assert get_captured_dollar_cost() == 0.002145
         await client.aclose()

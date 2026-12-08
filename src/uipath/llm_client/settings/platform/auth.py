@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Generator
+from threading import Lock
 
 from httpx import Auth, Request, Response
 from uipath.platform.constants import ENV_JOB_KEY, ENV_UIPATH_ACCESS_TOKEN
@@ -15,8 +16,7 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
     """Bearer authentication handler with automatic token refresh.
 
     Clients share auth state by credentials and, for an environment-backed job
-    token, by job. Job tokens are re-read before sending a request. OAuth
-    credentials are refreshed on 401 responses.
+    token, by job. A 401 can trigger job token rotation or OAuth refresh.
     """
 
     @classmethod
@@ -37,6 +37,7 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
         self.base_url = settings.base_url
         self.client_id = settings.client_id
         self._environment_token_job_key = settings._environment_token_job_key
+        self._job_token_lock = Lock()
         self.access_token: str | None = (
             settings.access_token.get_secret_value() if settings.access_token else None
         )
@@ -51,10 +52,6 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
         and the client receives the actual error response from the server.
         """
         if not refresh:
-            if self._environment_token_job_key and self._environment_token_job_key == os.getenv(
-                ENV_JOB_KEY
-            ):
-                return os.getenv(ENV_UIPATH_ACCESS_TOKEN) or self.access_token
             return self.access_token
 
         if self.base_url is None or self.client_id is None or self.refresh_token is None:
@@ -73,10 +70,20 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
         self.refresh_token = new_token_data.refresh_token or self.refresh_token
         return self.access_token
 
+    def _rotate_job_token(self, rejected_token: str | None) -> str | None:
+        with self._job_token_lock:
+            if os.getenv(ENV_JOB_KEY) != self._environment_token_job_key:
+                return None
+            replacement = os.getenv(ENV_UIPATH_ACCESS_TOKEN)
+            if not replacement or replacement == rejected_token:
+                return None
+            self.access_token = replacement
+            return replacement
+
     def auth_flow(self, request: Request) -> Generator[Request, Response, None]:
         """HTTPX auth flow that handles token refresh on authentication failures.
 
-        On 401, retry once with a token published during the request or obtained
+        On 401, retry once with a replacement job token or a token obtained
         through OAuth refresh. Otherwise return the original response.
         """
         token = self.get_access_token()
@@ -84,9 +91,11 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
             request.headers["Authorization"] = f"Bearer {token}"
         response = yield request
         if response.status_code == 401:
-            retry_token = self.get_access_token()
-            if not retry_token or retry_token == token:
-                retry_token = self.get_access_token(refresh=True)
+            retry_token = (
+                self._rotate_job_token(token)
+                if self._environment_token_job_key is not None
+                else self.get_access_token(refresh=True)
+            )
             if retry_token:
                 request.headers["Authorization"] = f"Bearer {retry_token}"
                 yield request

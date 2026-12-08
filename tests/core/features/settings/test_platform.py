@@ -4,7 +4,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
-from httpx import MockTransport, Request, Response
+from httpx import Client, MockTransport, Request, Response
 from pydantic import SecretStr, ValidationError
 
 from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient
@@ -451,9 +451,8 @@ class TestPlatformAuthRefresh:
         yield
         SingletonMeta._instances.clear()
 
-    @pytest.mark.parametrize("renew_during_request", [False, True])
-    async def test_job_client_uses_renewed_token(
-        self, platform_env_vars, passthrough_api_config, renew_during_request
+    async def test_job_client_caches_renewed_token_after_401(
+        self, platform_env_vars, passthrough_api_config
     ):
         requests = []
         expired = False
@@ -462,7 +461,6 @@ class TestPlatformAuthRefresh:
             authorization = request.headers["Authorization"]
             requests.append(authorization)
             if expired and authorization == "Bearer test-access-token":
-                os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
                 return Response(401)
             return Response(200)
 
@@ -476,16 +474,19 @@ class TestPlatformAuthRefresh:
                 transport=MockTransport(handle_request),
             ) as client:
                 first = await client.post("", json={"messages": []})
+                os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
                 expired = True
-                if not renew_during_request:
-                    os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
                 second = await client.post("", json={"messages": []})
+                os.environ["UIPATH_ACCESS_TOKEN"] = "later-token"
+                third = await client.post("", json={"messages": []})
 
-        assert first.status_code == second.status_code == 200
-        initial_requests = ["Bearer test-access-token"]
-        if renew_during_request:
-            initial_requests.append("Bearer test-access-token")
-        assert requests == [*initial_requests, "Bearer renewed-token"]
+        assert first.status_code == second.status_code == third.status_code == 200
+        assert requests == [
+            "Bearer test-access-token",
+            "Bearer test-access-token",
+            "Bearer renewed-token",
+            "Bearer renewed-token",
+        ]
 
     def test_explicit_token_is_pinned_even_when_it_matches_job_token(self, platform_env_vars):
         env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
@@ -498,19 +499,52 @@ class TestPlatformAuthRefresh:
             ).build_auth_pipeline()
 
             os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
-            assert job_auth.get_access_token() == "renewed-token"
-            assert pinned_auth.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
-            assert pinned_by_alias.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
+            assert job_auth is not pinned_auth
+            for auth in (pinned_auth, pinned_by_alias):
+                flow = auth.auth_flow(Request("GET", "https://example.com"))
+                assert next(flow).headers["Authorization"] == "Bearer test-access-token"
+                with pytest.raises(StopIteration):
+                    flow.send(Response(401))
 
     def test_job_auth_does_not_follow_token_of_another_job(self, platform_env_vars):
+        def handle_request(request: Request) -> Response:
+            if request.headers["Authorization"] == "Bearer second-job-renewed-token":
+                return Response(200)
+            return Response(401)
+
         env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
-        with patch.dict(os.environ, env, clear=True):
+        with (
+            patch.dict(os.environ, env, clear=True),
+            Client(transport=MockTransport(handle_request)) as client,
+        ):
             first_job = PlatformSettings().build_auth_pipeline()
             os.environ["UIPATH_JOB_KEY"] = "job-2"
             second_job = PlatformSettings().build_auth_pipeline()
             os.environ["UIPATH_ACCESS_TOKEN"] = "second-job-renewed-token"
-            assert first_job.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
+            assert client.get("https://example.com", auth=second_job).status_code == 200
+            assert client.get("https://example.com", auth=first_job).status_code == 401
             assert second_job.get_access_token() == "second-job-renewed-token"
+
+    def test_job_401_with_unchanged_token_is_returned(self, platform_env_vars):
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
+        with patch.dict(os.environ, env, clear=True):
+            auth = PlatformSettings().build_auth_pipeline()
+            flow = auth.auth_flow(Request("GET", "https://example.com"))
+            assert next(flow).headers["Authorization"] == "Bearer test-access-token"
+            with pytest.raises(StopIteration):
+                flow.send(Response(401))
+
+    def test_in_flight_requests_can_both_retry_with_replacement(self, platform_env_vars):
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
+        with patch.dict(os.environ, env, clear=True):
+            auth = PlatformSettings().build_auth_pipeline()
+            first = auth.auth_flow(Request("GET", "https://example.com"))
+            second = auth.auth_flow(Request("GET", "https://example.com"))
+            assert next(first).headers["Authorization"] == "Bearer test-access-token"
+            assert next(second).headers["Authorization"] == "Bearer test-access-token"
+            os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
+            assert first.send(Response(401)).headers["Authorization"] == "Bearer renewed-token"
+            assert second.send(Response(401)).headers["Authorization"] == "Bearer renewed-token"
 
     def test_auth_flow_adds_bearer_token(self, platform_env_vars, mock_platform_auth):
         """Test auth_flow adds Authorization header."""

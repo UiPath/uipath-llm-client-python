@@ -4,9 +4,10 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
-from httpx import Request, Response
-from pydantic import ValidationError
+from httpx import MockTransport, Request, Response
+from pydantic import SecretStr, ValidationError
 
+from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient
 from uipath.llm_client.settings import PlatformSettings, UiPathAPIConfig
 from uipath.llm_client.settings.base import UiPathBaseSettings
 from uipath.llm_client.settings.constants import ApiType, RoutingMode
@@ -449,6 +450,67 @@ class TestPlatformAuthRefresh:
         SingletonMeta._instances.clear()
         yield
         SingletonMeta._instances.clear()
+
+    @pytest.mark.parametrize("renew_during_request", [False, True])
+    async def test_job_client_uses_renewed_token(
+        self, platform_env_vars, passthrough_api_config, renew_during_request
+    ):
+        requests = []
+        expired = False
+
+        def handle_request(request: Request) -> Response:
+            authorization = request.headers["Authorization"]
+            requests.append(authorization)
+            if expired and authorization == "Bearer test-access-token":
+                os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
+                return Response(401)
+            return Response(200)
+
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1", "UIPATH_LLM_SERVICE": "agenthub"}
+        with patch.dict(os.environ, env, clear=True):
+            settings = PlatformSettings().model_copy(update={"agenthub_config": "agent"})
+            async with UiPathHttpxAsyncClient(
+                client_settings=settings,
+                model_name="gpt-4o",
+                api_config=passthrough_api_config,
+                transport=MockTransport(handle_request),
+            ) as client:
+                first = await client.post("", json={"messages": []})
+                expired = True
+                if not renew_during_request:
+                    os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
+                second = await client.post("", json={"messages": []})
+
+        assert first.status_code == second.status_code == 200
+        initial_requests = ["Bearer test-access-token"]
+        if renew_during_request:
+            initial_requests.append("Bearer test-access-token")
+        assert requests == [*initial_requests, "Bearer renewed-token"]
+
+    def test_explicit_token_is_pinned_even_when_it_matches_job_token(self, platform_env_vars):
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
+        with patch.dict(os.environ, env, clear=True):
+            job_auth = PlatformSettings().build_auth_pipeline()
+            initial_token = SecretStr(env["UIPATH_ACCESS_TOKEN"])
+            pinned_auth = PlatformSettings(access_token=initial_token).build_auth_pipeline()
+            pinned_by_alias = PlatformSettings.model_validate(
+                {"UIPATH_ACCESS_TOKEN": initial_token}
+            ).build_auth_pipeline()
+
+            os.environ["UIPATH_ACCESS_TOKEN"] = "renewed-token"
+            assert job_auth.get_access_token() == "renewed-token"
+            assert pinned_auth.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
+            assert pinned_by_alias.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
+
+    def test_job_auth_does_not_follow_token_of_another_job(self, platform_env_vars):
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
+        with patch.dict(os.environ, env, clear=True):
+            first_job = PlatformSettings().build_auth_pipeline()
+            os.environ["UIPATH_JOB_KEY"] = "job-2"
+            second_job = PlatformSettings().build_auth_pipeline()
+            os.environ["UIPATH_ACCESS_TOKEN"] = "second-job-renewed-token"
+            assert first_job.get_access_token() == env["UIPATH_ACCESS_TOKEN"]
+            assert second_job.get_access_token() == "second-job-renewed-token"
 
     def test_auth_flow_adds_bearer_token(self, platform_env_vars, mock_platform_auth):
         """Test auth_flow adds Authorization header."""

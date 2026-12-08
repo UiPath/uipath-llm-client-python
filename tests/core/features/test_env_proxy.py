@@ -1,0 +1,232 @@
+"""Tests for proxy handling of the default retry transport."""
+
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+
+from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient, UiPathHttpxClient
+from uipath.llm_client.utils.retry import RetryableAsyncHTTPTransport, RetryableHTTPTransport
+
+_PROXY_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+_TARGET = "http://llm-gateway.unresolvable.invalid/ping"
+_NO_DELAY = {"initial_delay": 0, "max_delay": 0, "jitter": 0}
+
+
+@pytest.fixture(autouse=True)
+def clean_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _mount_transports(client: httpx.Client | httpx.AsyncClient) -> dict[str, object]:
+    return {pattern.pattern: transport for pattern, transport in client._mounts.items()}
+
+
+class _ForwardProxy:
+    def __init__(self, fail_first: int = 0) -> None:
+        self.requests: list[str] = []
+        self.fail_first = fail_first
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                outer.requests.append(self.path)
+                if len(outer.requests) <= outer.fail_first:
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = b"via-proxy"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def forward_proxy() -> Iterator[_ForwardProxy]:
+    proxy = _ForwardProxy()
+    yield proxy
+    proxy.close()
+
+
+@pytest.fixture
+def flaky_forward_proxy() -> Iterator[_ForwardProxy]:
+    proxy = _ForwardProxy(fail_first=1)
+    yield proxy
+    proxy.close()
+
+
+class TestTransportSetup:
+    def test_sync_env_proxy_mounts_retry_transports(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxClient(max_retries=2)
+        mounts = _mount_transports(client)
+        assert isinstance(mounts["https://"], RetryableHTTPTransport)
+        assert mounts["https://"].retryer is not None  # type: ignore[attr-defined]
+        assert isinstance(client._transport, RetryableHTTPTransport)
+
+    async def test_async_env_proxy_mounts_retry_transports(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxAsyncClient(max_retries=2)
+        mounts = _mount_transports(client)
+        assert isinstance(mounts["https://"], RetryableAsyncHTTPTransport)
+        assert mounts["https://"].retryer is not None  # type: ignore[attr-defined]
+        assert isinstance(client._transport, RetryableAsyncHTTPTransport)
+        await client.aclose()
+
+    def test_env_proxy_matches_plain_httpx_mounts(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:3129")
+        monkeypatch.setenv(
+            "NO_PROXY", "internal.example.com,.corp.example.com,10.0.0.0/8,localhost"
+        )
+        assert set(_mount_transports(UiPathHttpxClient())) == set(_mount_transports(httpx.Client()))
+
+    def test_no_proxy_entries_are_direct(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        monkeypatch.setenv("NO_PROXY", "internal.example.com")
+        client = UiPathHttpxClient()
+        assert client._transport_for_url(httpx.URL("https://internal.example.com")) is (
+            client._transport
+        )
+        assert client._transport_for_url(httpx.URL("https://other.example.com")) is not (
+            client._transport
+        )
+
+    def test_no_proxy_wildcard_disables_proxy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        monkeypatch.setenv("NO_PROXY", "*")
+        assert _mount_transports(UiPathHttpxClient()) == {}
+
+    def test_trust_env_false_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxClient(trust_env=False)
+        assert _mount_transports(client) == {}
+        assert isinstance(client._transport, RetryableHTTPTransport)
+
+    async def test_async_trust_env_false_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxAsyncClient(trust_env=False)
+        assert _mount_transports(client) == {}
+        await client.aclose()
+
+    def test_explicit_transport_ignores_env_proxy(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        custom = httpx.HTTPTransport()
+        client = UiPathHttpxClient(transport=custom)
+        assert client._transport is custom
+        assert _mount_transports(client) == {}
+
+    def test_explicit_proxy_wins_over_env(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxClient(proxy="http://127.0.0.1:4000")
+        mounts = _mount_transports(client)
+        assert set(mounts) == {"all://"}
+        assert isinstance(mounts["all://"], RetryableHTTPTransport)
+
+    def test_explicit_mounts_are_kept(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        custom = httpx.HTTPTransport()
+        client = UiPathHttpxClient(mounts={"https://": custom})
+        assert _mount_transports(client)["https://"] is custom
+
+    def test_settings_reach_retry_transport(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+        client = UiPathHttpxClient(limits=httpx.Limits(max_connections=3), http1=False)
+        for transport in (client._transport, _mount_transports(client)["https://"]):
+            pool = transport._pool  # type: ignore[attr-defined]
+            assert pool._max_connections == 3
+            assert pool._http1 is False
+
+    def test_no_env_proxy_means_no_mounts(self):
+        client = UiPathHttpxClient()
+        assert _mount_transports(client) == {}
+        assert isinstance(client._transport, RetryableHTTPTransport)
+
+
+class TestThroughForwardProxy:
+    def test_sync_request_goes_through_env_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", forward_proxy.url)
+        with UiPathHttpxClient(max_retries=0) as client:
+            response = client.get(_TARGET)
+        assert response.status_code == 200
+        assert response.text == "via-proxy"
+        assert forward_proxy.requests == [_TARGET]
+
+    async def test_async_request_goes_through_env_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", forward_proxy.url)
+        async with UiPathHttpxAsyncClient(max_retries=0) as client:
+            response = await client.get(_TARGET)
+        assert response.status_code == 200
+        assert response.text == "via-proxy"
+        assert forward_proxy.requests == [_TARGET]
+
+    def test_sync_no_proxy_bypasses_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", forward_proxy.url)
+        monkeypatch.setenv("NO_PROXY", "unresolvable.invalid")
+        with UiPathHttpxClient(max_retries=0) as client:
+            with pytest.raises(httpx.ConnectError):
+                client.get(_TARGET)
+        assert forward_proxy.requests == []
+
+    def test_sync_trust_env_false_bypasses_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", forward_proxy.url)
+        with UiPathHttpxClient(max_retries=0, trust_env=False) as client:
+            with pytest.raises(httpx.ConnectError):
+                client.get(_TARGET)
+        assert forward_proxy.requests == []
+
+    def test_sync_explicit_proxy(self, forward_proxy: _ForwardProxy):
+        with UiPathHttpxClient(max_retries=0, proxy=forward_proxy.url) as client:
+            assert client.get(_TARGET).text == "via-proxy"
+
+    def test_sync_retries_through_env_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, flaky_forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", flaky_forward_proxy.url)
+        with UiPathHttpxClient(max_retries=2, retry_config=_NO_DELAY) as client:  # type: ignore[arg-type]
+            response = client.get(_TARGET)
+        assert response.status_code == 200
+        assert len(flaky_forward_proxy.requests) == 2
+
+    async def test_async_retries_through_env_proxy(
+        self, monkeypatch: pytest.MonkeyPatch, flaky_forward_proxy: _ForwardProxy
+    ):
+        monkeypatch.setenv("HTTP_PROXY", flaky_forward_proxy.url)
+        async with UiPathHttpxAsyncClient(max_retries=2, retry_config=_NO_DELAY) as client:  # type: ignore[arg-type]
+            response = await client.get(_TARGET)
+        assert response.status_code == 200
+        assert len(flaky_forward_proxy.requests) == 2

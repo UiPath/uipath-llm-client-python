@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.24.1] - 2026-12-09
+
+### Fixed
+- `UiPathHttpxClient` and `UiPathHttpxAsyncClient` honor `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` when `trust_env=True` and no `transport` is given, the same way a plain httpx client does. The retry transport was passed to httpx as `transport=`, and httpx reads the proxy environment variables only when it builds the default transport itself. The clients now build the retry transport for the default route and for each proxy route (environment or `proxy=`), so retries, SSL, limits and HTTP/2 settings apply on every route. `trust_env=False`, a caller `transport` and caller `mounts` behave as before.
+
 ## [1.24.0] - 2026-12-09
 
 ### Added

@@ -34,6 +34,7 @@ from httpx import (
     Client,
     Headers,
     Limits,
+    Proxy,
     Request,
     Response,
 )
@@ -226,20 +227,11 @@ class UiPathHttpxClient(Client):
         if follow_redirects is _UNSET:
             follow_redirects = ssl_defaults.get("follow_redirects", True)
 
-        # Setup retry transport if not provided. httpx applies verify/cert/limits etc.
-        # only to transports it builds itself, so they must be passed here too.
-        if transport is None:
-            transport = RetryableHTTPTransport(
-                max_retries=max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
-                retry_config=retry_config,
-                logger=logger,
-                verify=verify,
-                cert=cert,
-                trust_env=trust_env,
-                http1=http1,
-                http2=http2,
-                limits=limits,
-            )
+        self._retry_transport_kwargs: dict[str, Any] = {
+            "max_retries": max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
+            "retry_config": retry_config,
+            "logger": logger,
+        }
 
         # Setup logging hooks
         logging_config = LoggingConfig(
@@ -274,6 +266,49 @@ class UiPathHttpxClient(Client):
             base_url=base_url,
             transport=transport,
             default_encoding=default_encoding,
+        )
+
+    def _init_transport(
+        self,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+        transport: BaseTransport | None = None,
+    ) -> BaseTransport:
+        if transport is not None:
+            return transport
+        return RetryableHTTPTransport(
+            **self._retry_transport_kwargs,
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+        )
+
+    def _init_proxy_transport(
+        self,
+        proxy: Proxy,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> BaseTransport:
+        return RetryableHTTPTransport(
+            **self._retry_transport_kwargs,
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+            proxy=proxy,
         )
 
     def send(self, request: Request, *, stream: bool = False, **kwargs: Any) -> Response:
@@ -396,20 +431,11 @@ class UiPathHttpxAsyncClient(AsyncClient):
         if follow_redirects is _UNSET:
             follow_redirects = ssl_defaults.get("follow_redirects", True)
 
-        # Setup retry transport if not provided. httpx applies verify/cert/limits etc.
-        # only to transports it builds itself, so they must be passed here too.
-        if transport is None:
-            transport = RetryableAsyncHTTPTransport(
-                max_retries=max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
-                retry_config=retry_config,
-                logger=logger,
-                verify=verify,
-                cert=cert,
-                trust_env=trust_env,
-                http1=http1,
-                http2=http2,
-                limits=limits,
-            )
+        self._retry_transport_kwargs: dict[str, Any] = {
+            "max_retries": max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
+            "retry_config": retry_config,
+            "logger": logger,
+        }
 
         # Setup logging hooks
         logging_config = LoggingConfig(
@@ -444,6 +470,49 @@ class UiPathHttpxAsyncClient(AsyncClient):
             base_url=base_url,
             transport=transport,
             default_encoding=default_encoding,
+        )
+
+    def _init_transport(
+        self,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+        transport: AsyncBaseTransport | None = None,
+    ) -> AsyncBaseTransport:
+        if transport is not None:
+            return transport
+        return RetryableAsyncHTTPTransport(
+            **self._retry_transport_kwargs,
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+        )
+
+    def _init_proxy_transport(
+        self,
+        proxy: Proxy,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> AsyncBaseTransport:
+        return RetryableAsyncHTTPTransport(
+            **self._retry_transport_kwargs,
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+            proxy=proxy,
         )
 
     async def send(self, request: Request, *, stream: bool = False, **kwargs: Any) -> Response:

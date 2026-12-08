@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.1] - 2026-12-09
+
+### Changed
+- Bumped the `uipath-llm-client` floor to `>=1.24.1`, whose clients honor the proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
+
 ## [1.24.0] - 2026-12-09
 
 ### Changed

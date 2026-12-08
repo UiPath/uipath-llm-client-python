@@ -9,14 +9,20 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from typing import Any, ClassVar, Self
+from urllib.parse import quote
 
 from httpx import Auth
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from uipath.platform.common import resource_override
 
 from uipath.llm_client.settings.constants import ApiFlavor, ApiType, RoutingMode, VendorType
 from uipath.llm_client.utils.exceptions import ModelNotFoundError
+
+# RFC 3986 allows these in a path segment as they are; quote() never encodes the
+# unreserved characters, so only '/', '?', '#', '[', ']', '%', spaces and non-ASCII
+# are encoded. Known model IDs use ':' (Bedrock) and '@' (Vertex).
+_PATH_SEGMENT_SAFE = "!$&'()*+,;=:@"
 
 
 class UiPathAPIConfig(BaseModel):
@@ -83,6 +89,8 @@ class UiPathBaseSettings(BaseSettings, ABC):
         extra="allow",
     )
 
+    encode_model_name: bool = Field(default=False, validation_alias="UIPATH_LLM_ENCODE_MODEL_NAME")
+
     _discovery_cache: ClassVar[dict[tuple[str, ...], list[dict[str, Any]]]] = {}
     # When each ``_discovery_cache`` entry was fetched (``time.monotonic()``), with the
     # list it was fetched for. An entry older than ``_discovery_cache_ttl_seconds`` is
@@ -93,6 +101,11 @@ class UiPathBaseSettings(BaseSettings, ABC):
     ] = {}
     # Matches AgentHub's discovery cache expiry.
     _discovery_cache_ttl_seconds: ClassVar[float] = 600.0
+
+    def _model_path_segment(self, model_name: str) -> str:
+        if not self.encode_model_name:
+            return model_name
+        return quote(model_name, safe=_PATH_SEGMENT_SAFE)
 
     @abstractmethod
     def build_base_url(

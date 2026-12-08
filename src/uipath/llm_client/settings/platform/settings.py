@@ -192,7 +192,7 @@ class PlatformBaseSettings(UiPathBaseSettings):
             endpoint = EndpointManager.get_vendor_endpoint()
             endpoint_path = self._format_endpoint(
                 endpoint,
-                model=model_name,
+                model=self._model_path_segment(model_name),
                 vendor=api_config.vendor_type,
                 api_version=api_config.api_version,
             )
@@ -202,7 +202,7 @@ class PlatformBaseSettings(UiPathBaseSettings):
         ):
             endpoint_path = self._format_endpoint(
                 EndpointManager.get_vendor_decisions_endpoint(),
-                model=model_name,
+                model=self._model_path_segment(model_name),
                 vendor=api_config.vendor_type,
             )
         elif (
@@ -216,7 +216,9 @@ class PlatformBaseSettings(UiPathBaseSettings):
                 )
             endpoint = EndpointManager.get_embeddings_endpoint()
             endpoint_path = self._format_endpoint(
-                endpoint, model=model_name, api_version=api_config.api_version
+                endpoint,
+                model=self._model_path_segment(model_name),
+                api_version=api_config.api_version,
             )
         else:
             raise ValueError(f"Invalid API configuration: {api_config}")

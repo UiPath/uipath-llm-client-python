@@ -40,6 +40,24 @@ class TestPlatformSettings:
             url = settings.build_base_url(model_name="jev-1.13.0", api_config=api_config)
             assert url.endswith("llm/raw/vendor/typesafe/model/jev-1.13.0/decisions")
 
+    @pytest.mark.parametrize(
+        ("api_type", "route"),
+        [(ApiType.COMPLETIONS, "completions"), (ApiType.DECISIONS, "decisions")],
+    )
+    def test_build_base_url_encodes_slash_in_model_name(
+        self, platform_env_vars, mock_platform_auth, api_type, route
+    ):
+        """A model name containing '/' is sent as one encoded path segment."""
+        api_config = UiPathAPIConfig(
+            api_type=api_type,
+            routing_mode=RoutingMode.PASSTHROUGH,
+            vendor_type="openai",
+        )
+        with patch.dict(os.environ, platform_env_vars, clear=True):
+            settings = PlatformSettings(encode_model_name=True)
+            url = settings.build_base_url(model_name="qwen/qwen3.8-27b", api_config=api_config)
+            assert url.endswith(f"llm/raw/vendor/openai/model/qwen%2Fqwen3.8-27b/{route}")
+
     def test_build_base_url_passthrough_with_api_version(
         self, platform_env_vars, mock_platform_auth
     ):

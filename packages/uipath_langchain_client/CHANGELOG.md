@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.0] - 2026-12-09
+
+### Changed
+- Bumped the `uipath-llm-client` floor to `>=1.24.0`, which adds the `encode_model_name` setting (`UIPATH_LLM_ENCODE_MODEL_NAME`, off by default) for model names containing `/`.
+
 ## [1.23.4] - 2026-11-25
 
 ### Changed

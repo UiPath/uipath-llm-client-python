@@ -2,10 +2,20 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
-## [1.23.4] - 2026-12-03
+## [1.24.1] - 2026-12-09
 
 ### Fixed
 - Import the platform constants from `uipath.platform.constants` instead of the deprecated `uipath.platform.common.constants`, which printed a `FutureWarning` on every command that imports the client. `uipath.platform.constants` exists in the minimum supported `uipath-platform` (0.3.4).
+
+## [1.24.0] - 2026-12-09
+
+### Added
+- `encode_model_name` setting (`UIPATH_LLM_ENCODE_MODEL_NAME`), off by default. When on, the model is sent as one URL-encoded path segment in every endpoint that carries it in the path: the raw vendor completions and decisions routes and the embeddings route on the Platform backend, and the raw vendor route on the LLM Gateway backend. A model name containing `/`, such as `qwen/qwen3.8-27b`, is sent as `qwen%2Fqwen3.8-27b` and reaches the right route, where without it the `/` splits the name into two path segments and the call fails with 404. Only the characters a path segment cannot hold are encoded (`/`, `?`, `#`, `[`, `]`, `%`, spaces and non-ASCII), so Bedrock IDs such as `anthropic.claude-sonnet-4-5-20250929-v1:0`, Vertex IDs such as `claude-sonnet-4-5@20250929` and every other name produce the same URL either way.
+
+## [1.23.4] - 2026-12-08
+
+### Fixed
+- When a request returns 401, Platform clients configured from the job environment check `UIPATH_ACCESS_TOKEN` for a replacement. If it changed, the client caches the replacement and retries once.
 
 ## [1.23.3] - 2026-11-25
 

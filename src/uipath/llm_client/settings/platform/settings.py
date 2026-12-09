@@ -1,10 +1,11 @@
 """Base settings for UiPath Platform (AgentHub/Orchestrator) client."""
 
+import os
 from collections.abc import Mapping
 from typing import Any, Self
 from urllib.parse import quote
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, model_validator
 from typing_extensions import override
 from uipath.platform import UiPath
 from uipath.platform.common import (
@@ -83,6 +84,29 @@ class PlatformBaseSettings(UiPathBaseSettings):
     folder_key: str | None = Field(default=None, validation_alias=ENV_FOLDER_KEY)
     job_key: str | None = Field(default=None, validation_alias=ENV_JOB_KEY)
     trace_id: str | None = Field(default=None, validation_alias=ENV_UIPATH_TRACE_ID)
+
+    _job_token_source: tuple[str, SecretStr] | None = PrivateAttr(default=None)
+
+    def __init__(self, **values: Any) -> None:
+        job_key = os.getenv(ENV_JOB_KEY)
+        environment_token = os.getenv(ENV_UIPATH_ACCESS_TOKEN)
+        super().__init__(**values)
+        if (
+            job_key
+            and environment_token
+            and "access_token" not in values
+            and ENV_UIPATH_ACCESS_TOKEN not in values
+            and self.access_token.get_secret_value() == environment_token
+        ):
+            self._job_token_source = (job_key, self.access_token)
+
+    @property
+    def _environment_token_job_key(self) -> str | None:
+        if self._job_token_source is not None and self.refresh_token is None:
+            job_key, original_token = self._job_token_source
+            if self.access_token == original_token:
+                return job_key
+        return None
 
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
@@ -168,7 +192,7 @@ class PlatformBaseSettings(UiPathBaseSettings):
             endpoint = EndpointManager.get_vendor_endpoint()
             endpoint_path = self._format_endpoint(
                 endpoint,
-                model=model_name,
+                model=self._model_path_segment(model_name),
                 vendor=api_config.vendor_type,
                 api_version=api_config.api_version,
             )
@@ -178,7 +202,7 @@ class PlatformBaseSettings(UiPathBaseSettings):
         ):
             endpoint_path = self._format_endpoint(
                 EndpointManager.get_vendor_decisions_endpoint(),
-                model=model_name,
+                model=self._model_path_segment(model_name),
                 vendor=api_config.vendor_type,
             )
         elif (
@@ -192,7 +216,9 @@ class PlatformBaseSettings(UiPathBaseSettings):
                 )
             endpoint = EndpointManager.get_embeddings_endpoint()
             endpoint_path = self._format_endpoint(
-                endpoint, model=model_name, api_version=api_config.api_version
+                endpoint,
+                model=self._model_path_segment(model_name),
+                api_version=api_config.api_version,
             )
         else:
             raise ValueError(f"Invalid API configuration: {api_config}")

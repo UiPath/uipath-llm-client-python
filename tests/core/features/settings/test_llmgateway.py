@@ -56,6 +56,74 @@ class TestLLMGatewaySettings:
                 "test-org-id/test-tenant-id/llmgateway_/api/raw/vendor/openai/model/gpt-6-luna/decisions"
             )
 
+    def test_build_base_url_passthrough_sends_model_name_as_is_by_default(
+        self, llmgw_env_vars, passthrough_api_config
+    ):
+        """Without encode_model_name the model goes into the path unchanged."""
+        with patch.dict(os.environ, llmgw_env_vars, clear=True):
+            settings = LLMGatewaySettings()
+            url = settings.build_base_url(
+                model_name="qwen/qwen3.8-27b", api_config=passthrough_api_config
+            )
+            assert url.endswith(
+                "llmgateway_/api/raw/vendor/openai/model/qwen/qwen3.8-27b/completions"
+            )
+
+    def test_build_base_url_passthrough_encodes_slash_in_model_name(
+        self, llmgw_env_vars, passthrough_api_config
+    ):
+        """With encode_model_name a model name containing '/' is sent as one encoded path segment."""
+        with patch.dict(os.environ, llmgw_env_vars, clear=True):
+            settings = LLMGatewaySettings(encode_model_name=True)
+            url = settings.build_base_url(
+                model_name="qwen/qwen3.8-27b", api_config=passthrough_api_config
+            )
+            assert url.endswith(
+                "llmgateway_/api/raw/vendor/openai/model/qwen%2Fqwen3.8-27b/completions"
+            )
+
+    def test_build_base_url_passthrough_encodes_model_name_when_the_env_var_is_set(
+        self, llmgw_env_vars, passthrough_api_config
+    ):
+        """UIPATH_LLM_ENCODE_MODEL_NAME turns encoding on."""
+        with patch.dict(
+            os.environ, {**llmgw_env_vars, "UIPATH_LLM_ENCODE_MODEL_NAME": "true"}, clear=True
+        ):
+            settings = LLMGatewaySettings()
+            url = settings.build_base_url(
+                model_name="qwen/qwen3.8-27b", api_config=passthrough_api_config
+            )
+            assert url.endswith(
+                "llmgateway_/api/raw/vendor/openai/model/qwen%2Fqwen3.8-27b/completions"
+            )
+
+    @pytest.mark.parametrize(
+        ("vendor", "model_name", "segment"),
+        [
+            (
+                "awsbedrock",
+                "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ),
+            ("vertexai", "claude-sonnet-4-5@20250929", "claude-sonnet-4-5@20250929"),
+            ("openai", "a-._~!$&'()*+,;=:@b", "a-._~!$&'()*+,;=:@b"),
+            ("openai", "a/b?c#d[e]f%g h", "a%2Fb%3Fc%23d%5Be%5Df%25g%20h"),
+        ],
+    )
+    def test_build_base_url_passthrough_encodes_only_what_a_path_segment_cannot_hold(
+        self, llmgw_env_vars, vendor, model_name, segment
+    ):
+        """Characters a path segment allows stay as they are, so Bedrock and Vertex IDs are unchanged."""
+        api_config = UiPathAPIConfig(
+            api_type=ApiType.COMPLETIONS,
+            routing_mode=RoutingMode.PASSTHROUGH,
+            vendor_type=vendor,
+        )
+        with patch.dict(os.environ, llmgw_env_vars, clear=True):
+            settings = LLMGatewaySettings(encode_model_name=True)
+            url = settings.build_base_url(model_name=model_name, api_config=api_config)
+            assert url.endswith(f"llmgateway_/api/raw/vendor/{vendor}/model/{segment}/completions")
+
     def test_build_base_url_normalized(self, llmgw_env_vars, normalized_api_config):
         """Test build_base_url for normalized mode."""
         with patch.dict(os.environ, llmgw_env_vars, clear=True):

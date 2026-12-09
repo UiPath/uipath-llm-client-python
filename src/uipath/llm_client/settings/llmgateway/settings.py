@@ -101,7 +101,9 @@ class LLMGatewayBaseSettings(UiPathBaseSettings):
             )
         elif api_config.routing_mode == RoutingMode.PASSTHROUGH:
             path = LLMGatewayEndpoints.PASSTHROUGH_ENDPOINT.value.format(
-                vendor=api_config.vendor_type, model=model_name, api_type=api_config.api_type
+                vendor=api_config.vendor_type,
+                model=self._model_path_segment(str(model_name)),
+                api_type=api_config.api_type,
             )
         else:
             raise ValueError(f"Unsupported routing_mode: {api_config.routing_mode}")

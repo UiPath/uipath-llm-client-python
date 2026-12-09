@@ -112,6 +112,12 @@ export LLMGW_CLIENT_SECRET="your-client-secret"
 export LLMGW_SEMANTIC_USER_ID="your-user-id"
 ```
 
+### Model names containing `/`
+
+Passthrough and embeddings requests carry the model in the URL path. A model name containing `/`, such as `qwen/qwen3.8-27b`, splits into two path segments and the request fails with 404. With `encode_model_name=True` or `UIPATH_LLM_ENCODE_MODEL_NAME=true` the client sends the model as one encoded path segment (`qwen%2Fqwen3.8-27b`). It encodes only the characters a path segment cannot hold: `/`, `?`, `#`, `[`, `]`, `%`, spaces and non-ASCII characters. Every other model name, including Bedrock IDs such as `anthropic.claude-sonnet-4-5-20250929-v1:0` and Vertex IDs such as `claude-sonnet-4-5@20250929`, produces the same URL either way.
+
+The setting is off by default. Turn it on only against a backend that decodes the encoded name; otherwise the request still fails.
+
 ## Settings Reference
 
 ### PlatformSettings
@@ -193,6 +199,7 @@ export UIPATH_JOB_KEY="your-job-key"
 | `agenthub_config` | `UIPATH_AGENTHUB_CONFIG` | `str \| None` | `None` | AgentHub configuration for discovery (header omitted when unset) |
 | `process_key` | `UIPATH_PROCESS_KEY` | `str \| None` | `None` | Process key for tracing |
 | `job_key` | `UIPATH_JOB_KEY` | `str \| None` | `None` | Job key for tracing |
+| `encode_model_name` | `UIPATH_LLM_ENCODE_MODEL_NAME` | `bool` | `False` | Send the model as one URL-encoded path segment, so a model name containing `/` reaches the right route (see [Model names containing `/`](#model-names-containing-)) |
 
 **Authentication behavior:**
 - All four core fields (`access_token`, `base_url`, `tenant_id`, `organization_id`) are required
@@ -232,6 +239,7 @@ settings = LLMGatewaySettings(
 | `action_id` | `LLMGW_ACTION_ID` | `str \| None` | No | Action ID for tracking |
 | `operation_code` | `LLMGW_OPERATION_CODE` | `str \| None` | No | Operation code to identify BYO models |
 | `additional_headers` | `LLMGW_ADDITIONAL_HEADERS` | `Mapping[str, str]` | No | Additional custom headers to include in requests |
+| `encode_model_name` | `UIPATH_LLM_ENCODE_MODEL_NAME` | `bool` | No | Send the model as one URL-encoded path segment, so a model name containing `/` reaches the right route (default `False`, see [Model names containing `/`](#model-names-containing-)) |
 
 **Authentication behavior:**
 - Either `access_token` OR both `client_id` and `client_secret` must be provided

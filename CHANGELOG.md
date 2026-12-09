@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.24.1] - 2026-12-09
+
+### Fixed
+- Import the platform constants from `uipath.platform.constants` instead of the deprecated `uipath.platform.common.constants`, which printed a `FutureWarning` on every command that imports the client. `uipath.platform.constants` exists in the minimum supported `uipath-platform` (0.3.4).
+
 ## [1.24.0] - 2026-12-09
 
 ### Added

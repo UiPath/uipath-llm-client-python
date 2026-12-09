@@ -1,6 +1,10 @@
 """Tests for retry logic."""
 
 import logging
+import socket
+import struct
+import threading
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -9,6 +13,7 @@ import pytest
 from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient, UiPathHttpxClient
 from uipath.llm_client.utils.exceptions import (
     UiPathBadGatewayError,
+    UiPathError,
     UiPathGatewayTimeoutError,
     UiPathInternalServerError,
     UiPathOriginTimeoutError,
@@ -16,6 +21,7 @@ from uipath.llm_client.utils.exceptions import (
     UiPathRequestTimeoutError,
     UiPathServiceUnavailableError,
     UiPathTooManyRequestsError,
+    wrap_provider_errors,
 )
 from uipath.llm_client.utils.retry import (
     _DEFAULT_RETRY_ON_EXCEPTIONS,
@@ -44,6 +50,7 @@ class TestDefaultRetryOnExceptions:
             httpx.TimeoutException,
             httpx.ConnectError,
             httpx.RemoteProtocolError,
+            httpx.ReadError,
         }
 
     def test_internal_server_error_is_not_retried_by_default(self):
@@ -523,3 +530,203 @@ class TestLegacyParityEndToEnd:
             client.close()
 
         assert calls["n"] == 3
+
+    def test_read_error_is_retried_then_raised(self):
+        """A socket read that fails before the response headers (connection
+        reset by peer) is retried like the other connection failures."""
+        calls = {"n": 0}
+
+        def raise_read_error(self: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ReadError("", request=request)
+
+        client = UiPathHttpxClient(
+            base_url="https://example.com", max_retries=3, retry_config=_NO_DELAY_CONFIG
+        )
+        try:
+            with patch.object(httpx.HTTPTransport, "handle_request", raise_read_error):
+                with pytest.raises(httpx.ReadError):
+                    client.post("/anything", json={})
+        finally:
+            client.close()
+
+        assert calls["n"] == 3
+
+    async def test_async_read_error_is_retried_then_succeeds(self):
+        """The async transport (used by the agent runtime's LLM calls) retries a
+        ReadError and returns the next attempt's response."""
+        calls = {"n": 0}
+
+        async def reset_once(
+            self: httpx.AsyncHTTPTransport, request: httpx.Request
+        ) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ReadError("", request=request)
+            return httpx.Response(200, content=b"{}", request=request)
+
+        client = UiPathHttpxAsyncClient(
+            base_url="https://example.com", max_retries=3, retry_config=_NO_DELAY_CONFIG
+        )
+        try:
+            with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", reset_once):
+                response = await client.post("/anything", json={})
+        finally:
+            await client.aclose()
+
+        assert calls["n"] == 2
+        assert response.status_code == 200
+
+
+_OK_KEEP_ALIVE = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+
+
+def _read_request(conn: socket.socket) -> bool:
+    """Read one HTTP/1.1 request (headers and Content-Length body).
+
+    Returns False when the peer closed the connection before a request.
+    """
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return False
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value.strip())
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        if not chunk:
+            return False
+        body += chunk
+    return True
+
+
+class _ResetPooledConnectionServer:
+    """HTTP/1.1 server on 127.0.0.1 that resets a pooled keep-alive connection.
+
+    The first connection answers its first request with 200 and keep-alive, so
+    the client pools it. The next request that arrives on that connection is
+    read and then answered with a TCP RST (SO_LINGER 0), so the client fails
+    while it waits for the response headers with ``[Errno 104] Connection
+    reset by peer``. Every later connection answers every request with 200.
+    """
+
+    def __init__(self) -> None:
+        self.requests = 0
+        self.connections = 0
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen()
+        self._listener.settimeout(10)
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            threading.Thread(
+                target=self._handle, args=(conn, self.connections == 1), daemon=True
+            ).start()
+
+    def _handle(self, conn: socket.socket, reset_second_request: bool) -> None:
+        conn.settimeout(10)
+        served = 0
+        try:
+            while _read_request(conn):
+                self.requests += 1
+                served += 1
+                if reset_second_request and served == 2:
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    return
+                conn.sendall(_OK_KEEP_ALIVE)
+        except OSError:
+            return
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        self._listener.close()
+
+
+@pytest.fixture
+def reset_server() -> Iterator[_ResetPooledConnectionServer]:
+    server = _ResetPooledConnectionServer()
+    try:
+        yield server
+    finally:
+        server.close()
+
+
+class TestPooledConnectionResetEndToEnd:
+    """A real TCP reset of a pooled keep-alive connection (PC-5773).
+
+    The LLM call is sent over a pooled connection that the peer has already
+    reset; httpcore fails in ``_receive_response_headers`` and httpx raises
+    ``httpx.ReadError``. The retry must open a fresh connection and succeed
+    instead of failing the call on the first attempt.
+    """
+
+    async def test_async_reset_before_headers_is_retried_on_a_fresh_connection(
+        self, reset_server: _ResetPooledConnectionServer
+    ):
+        client = UiPathHttpxAsyncClient(
+            base_url=reset_server.url, max_retries=3, retry_config=_NO_DELAY_CONFIG
+        )
+        try:
+            first = await client.post("/chat/completions", json={"n": 1})
+            second = await client.post("/chat/completions", json={"n": 2})
+        finally:
+            await client.aclose()
+
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert reset_server.requests == 3
+        assert reset_server.connections == 2
+
+    async def test_async_reset_before_headers_without_retry_raises_read_error(
+        self, reset_server: _ResetPooledConnectionServer
+    ):
+        """Pins what the retry is for: the reset surfaces as ReadError, whose
+        message is empty on the async (anyio) backend. Wrapped as a provider
+        error, it still names the failure instead of an empty message."""
+        client = UiPathHttpxAsyncClient(base_url=reset_server.url, max_retries=0)
+        try:
+            await client.post("/chat/completions", json={"n": 1})
+            with pytest.raises(UiPathError) as info:
+                with wrap_provider_errors():
+                    await client.post("/chat/completions", json={"n": 2})
+        finally:
+            await client.aclose()
+
+        assert isinstance(info.value.__cause__, httpx.ReadError)
+        assert str(info.value.__cause__) == ""
+        assert str(info.value) == "httpx.ReadError"
+        assert info.value.detail == "httpx.ReadError"
+
+    def test_sync_reset_before_headers_is_retried_on_a_fresh_connection(
+        self, reset_server: _ResetPooledConnectionServer
+    ):
+        client = UiPathHttpxClient(
+            base_url=reset_server.url, max_retries=3, retry_config=_NO_DELAY_CONFIG
+        )
+        try:
+            first = client.post("/chat/completions", json={"n": 1})
+            second = client.post("/chat/completions", json={"n": 2})
+        finally:
+            client.close()
+
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert reset_server.requests == 3
+        assert reset_server.connections == 2

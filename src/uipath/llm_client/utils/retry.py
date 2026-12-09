@@ -38,6 +38,7 @@ from httpx import (
     AsyncHTTPTransport,
     ConnectError,
     HTTPTransport,
+    ReadError,
     RemoteProtocolError,
     Request,
     Response,
@@ -74,8 +75,13 @@ from uipath.llm_client.utils.exceptions import (
 # Connection-level failures are retried too, matching the union of the legacy
 # providers: httpx.TimeoutException (connect/read/write/pool timeouts — covers
 # botocore's ConnectTimeoutError / ReadTimeoutError equivalents), ConnectError
-# (botocore EndpointConnectionError equivalent), and RemoteProtocolError
-# (connection reset mid-exchange). Independently of status, any error
+# (botocore EndpointConnectionError equivalent), RemoteProtocolError
+# (connection reset mid-exchange), and ReadError (the socket read fails, e.g.
+# "[Errno 104] Connection reset by peer" on a pooled keep-alive connection
+# that the network already reset). A retried attempt opens a fresh
+# connection. The retry covers the request up to the response headers: a read
+# of the body after the transport has returned is not retried here.
+# Independently of status, any error
 # response carrying a Retry-After header is treated as an explicit server
 # request to retry (see _build_retryer).
 _DEFAULT_RETRY_ON_EXCEPTIONS: tuple[type[Exception], ...] = (
@@ -89,6 +95,7 @@ _DEFAULT_RETRY_ON_EXCEPTIONS: tuple[type[Exception], ...] = (
     TimeoutException,
     ConnectError,
     RemoteProtocolError,
+    ReadError,
 )
 _DEFAULT_INITIAL_DELAY: float = 5.0
 _DEFAULT_MAX_DELAY: float = 600.0
@@ -163,8 +170,9 @@ class RetryConfig(TypedDict):
         retry_on_exceptions: Tuple of exception types to retry on.
             Defaults to the typed exceptions for HTTP 408, 429, 502, 503, 504,
             524, 529 plus httpx connection failures (``TimeoutException``,
-            ``ConnectError``, ``RemoteProtocolError``). Independently of this
-            tuple, any error response carrying a Retry-After header is retried.
+            ``ConnectError``, ``RemoteProtocolError``, ``ReadError``).
+            Independently of this tuple, any error response carrying a
+            Retry-After header is retried.
         initial_delay: Initial delay in seconds before first retry.
             Defaults to 5.0.
         max_delay: Maximum delay in seconds between retries.

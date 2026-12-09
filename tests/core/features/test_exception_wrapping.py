@@ -6,7 +6,7 @@ cause chain) and the original provider error is preserved as ``__cause__``.
 """
 
 import pytest
-from httpx import HTTPStatusError, Request, Response
+from httpx import HTTPStatusError, ReadError, Request, Response
 
 from uipath.llm_client.utils.exceptions import (
     UiPathAPIError,
@@ -121,6 +121,29 @@ class TestAsUiPathError:
 
         converted = as_uipath_error(_BotoLike("boom"))
         assert type(converted) is UiPathError
+
+    def test_no_response_keeps_the_original_message(self):
+        converted = as_uipath_error(ReadError("[Errno 104] Connection reset by peer"))
+        assert str(converted) == "[Errno 104] Connection reset by peer"
+        assert converted.detail == "[Errno 104] Connection reset by peer"
+
+    def test_empty_message_falls_back_to_the_public_type_name(self):
+        # httpx.ReadError from an anyio connection reset has str() == '':
+        # the wrapped error must not be blank (PC-5773).
+        converted = as_uipath_error(ReadError("", request=Request("POST", "https://example.com")))
+        assert type(converted) is UiPathError
+        assert str(converted) == "httpx.ReadError"
+        assert converted.detail == "httpx.ReadError"
+
+    def test_empty_builtin_message_falls_back_to_the_type_name(self):
+        assert str(as_uipath_error(ConnectionResetError())) == "ConnectionResetError"
+
+    def test_empty_custom_message_falls_back_to_the_qualified_type_name(self):
+        class _Silent(Exception):
+            pass
+
+        message = str(as_uipath_error(_Silent()))
+        assert message == f"{__name__}.{_Silent.__qualname__}"
 
     def test_existing_uipath_error_passthrough(self):
         existing = UiPathAPIError.from_response(_response(500))

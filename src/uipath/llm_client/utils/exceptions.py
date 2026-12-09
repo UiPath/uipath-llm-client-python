@@ -457,7 +457,28 @@ def as_uipath_error(exc: Exception) -> UiPathError:
     for classify in _CLIENT_SIDE_CLASSIFIERS:
         if typed_error := classify(exc):
             return typed_error
-    return UiPathError(str(exc))
+    return UiPathError(_describe_exception(exc))
+
+
+def _describe_exception(exc: BaseException) -> str:
+    """Return ``str(exc)``, or the exception's qualified type name when it is empty.
+
+    Some transport errors carry no message: ``httpx.ReadError`` raised from an
+    anyio ``BrokenResourceError`` on a connection reset has ``str() == ''``.
+    Without a fallback the wrapped ``UiPathError`` has an empty message and the
+    caller is left with a blank error detail.
+    """
+    if message := str(exc):
+        return message
+    exc_type = type(exc)
+    module = exc_type.__module__
+    # httpx defines its exceptions in the private ``httpx._exceptions`` module
+    # and exports them from the package root; name the public path.
+    if module.split(".")[0] == "httpx":
+        module = "httpx"
+    if module == "builtins":
+        return exc_type.__qualname__
+    return f"{module}.{exc_type.__qualname__}"
 
 
 @contextmanager

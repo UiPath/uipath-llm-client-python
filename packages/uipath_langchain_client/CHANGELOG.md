@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.23.5] - 2026-12-09
+
+### Changed
+- Bumped the `uipath-llm-client` floor to `>=1.23.5`, whose default retry also retries `httpx.ReadError` (a connection reset before the response headers) and whose provider-error wrapping never returns an empty message.
+
 ## [1.23.4] - 2026-11-25
 
 ### Changed

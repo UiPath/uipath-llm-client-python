@@ -2,6 +2,12 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.23.5] - 2026-12-09
+
+### Fixed
+- The default retry also retries `httpx.ReadError` (`_DEFAULT_RETRY_ON_EXCEPTIONS`). A request sent over a pooled keep-alive connection that the network already reset fails while it waits for the response headers with `[Errno 104] Connection reset by peer`. It was raised on the first attempt. It is now retried on a fresh connection, like `ConnectError` and `RemoteProtocolError`. A body read that fails after the transport has returned the response headers is still not retried.
+- `as_uipath_error` (and `wrap_provider_errors`) no longer returns a `UiPathError` with an empty message when the provider error has none. The message falls back to the error's type name, for example `httpx.ReadError`, whose message is empty on the async backend.
+
 ## [1.23.4] - 2026-12-08
 
 ### Fixed

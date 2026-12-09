@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.23.5] - 2026-12-09
+
+### Changed
+- Bumped the `uipath-llm-client` floor to `>=1.23.5`. In that version, the default transports enable TCP keepalive, so a network hop does not drop the response of a long non-streamed LLM call while the connection is idle.
+
 ## [1.23.4] - 2026-11-25
 
 ### Changed

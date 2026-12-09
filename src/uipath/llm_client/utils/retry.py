@@ -67,6 +67,7 @@ from uipath.llm_client.utils.exceptions import (
     UiPathServiceUnavailableError,
     UiPathTooManyRequestsError,
 )
+from uipath.llm_client.utils.tcp_keepalive import get_tcp_keepalive_socket_options
 
 # Default retry configuration values, aligned with the legacy
 # uipath-langchain-python chat-client retryers (BedrockRetryer) they replaced.
@@ -276,8 +277,12 @@ class RetryableHTTPTransport(HTTPTransport):
             retry_config: Configuration for retry behavior. Uses defaults if not provided.
             logger: Logger for retry attempt warnings.
             *args: Positional arguments passed to HTTPTransport.
-            **kwargs: Keyword arguments passed to HTTPTransport.
+            **kwargs: Keyword arguments passed to HTTPTransport. ``socket_options``
+                defaults to TCP keepalive (see ``tcp_keepalive``), so a long
+                non-streamed call keeps its idle connection alive on stateful
+                network hops. Pass ``socket_options=None`` to use the OS defaults.
         """
+        kwargs.setdefault("socket_options", get_tcp_keepalive_socket_options())
         super().__init__(*args, **kwargs)
         self.retryer = _build_retryer(  # type: ignore[assignment]
             max_retries=max_retries,
@@ -340,8 +345,12 @@ class RetryableAsyncHTTPTransport(AsyncHTTPTransport):
             retry_config: Configuration for retry behavior. Uses defaults if not provided.
             logger: Logger for retry attempt warnings.
             *args: Positional arguments passed to AsyncHTTPTransport.
-            **kwargs: Keyword arguments passed to AsyncHTTPTransport.
+            **kwargs: Keyword arguments passed to AsyncHTTPTransport. ``socket_options``
+                defaults to TCP keepalive (see ``tcp_keepalive``), so a long
+                non-streamed call keeps its idle connection alive on stateful
+                network hops. Pass ``socket_options=None`` to use the OS defaults.
         """
+        kwargs.setdefault("socket_options", get_tcp_keepalive_socket_options())
         super().__init__(*args, **kwargs)
         self.retryer = _build_retryer(  # type: ignore[assignment]
             max_retries=max_retries,

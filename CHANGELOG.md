@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.23.5] - 2026-12-09
+
+### Fixed
+- The default retry transports (`RetryableHTTPTransport`, `RetryableAsyncHTTPTransport`, used by `UiPathHttpxClient` and `UiPathHttpxAsyncClient`) enable TCP keepalive on their connections. After 60 seconds idle, they probe every 60 seconds, up to 15 probes. A non-streamed LLM call sends no bytes while the model generates. When the answer took about 11 minutes or more, a stateful hop on the path dropped it after the response had left the edge, and the client waited until its 895 second read timeout and then generated again (PC-5772). Probing keeps the connection active on that path. A peer that stops answering is detected only after 960 seconds, so with the default timeout it still ends as the retried read timeout and not as a new error. Pass `socket_options=None` to a retry transport to use the OS defaults.
+
 ## [1.23.4] - 2026-12-08
 
 ### Fixed

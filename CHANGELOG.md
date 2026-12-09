@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.23.4] - 2026-12-08
+
+### Fixed
+- When a request returns 401, Platform clients configured from the job environment check `UIPATH_ACCESS_TOKEN` for a replacement. If it changed, the client caches the replacement and retries once.
+
 ## [1.23.3] - 2026-11-25
 
 ### Changed

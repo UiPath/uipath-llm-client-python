@@ -1,8 +1,9 @@
 """Tests for proxy handling of the default retry transport."""
 
+import io
 import threading
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -42,10 +43,25 @@ def _mount_transports(client: httpx.Client | httpx.AsyncClient) -> dict[str, obj
 class _ForwardProxy:
     def __init__(self, fail_first: int = 0) -> None:
         self.requests: list[str] = []
+        self.bodies: list[bytes] = []
         self.fail_first = fail_first
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                outer.bodies.append(self.read_body())
+                self.do_GET()
+
+            def read_body(self) -> bytes:
+                if "Content-Length" in self.headers:
+                    return self.rfile.read(int(self.headers["Content-Length"]))
+                chunks: list[bytes] = []
+                while size := int(self.rfile.readline(), 16):
+                    chunks.append(self.rfile.read(size))
+                    self.rfile.readline()
+                self.rfile.readline()
+                return b"".join(chunks)
+
             def do_GET(self) -> None:
                 outer.requests.append(self.path)
                 if len(outer.requests) <= outer.fail_first:
@@ -253,3 +269,62 @@ class TestThroughForwardProxy:
             response = await client.get(_TARGET)
         assert response.status_code == 200
         assert len(flaky_forward_proxy.requests) == 2
+
+    @pytest.mark.parametrize(
+        "request_kwargs",
+        [
+            {"json": {"key": "value"}},
+            {"content": b"body"},
+            {"data": {"key": "value"}},
+        ],
+        ids=["json", "bytes", "form"],
+    )
+    def test_sync_replayable_body_is_retried(
+        self, flaky_forward_proxy: _ForwardProxy, request_kwargs: dict[str, object]
+    ):
+        with UiPathHttpxClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+        ) as client:
+            response = client.post(_TARGET, **request_kwargs)  # type: ignore[arg-type]
+        assert response.status_code == 200
+        first, second = flaky_forward_proxy.bodies
+        assert first == second != b""
+
+    @pytest.mark.parametrize(
+        "request_kwargs",
+        [
+            lambda: {"content": (chunk for chunk in [b"body"])},
+            lambda: {"content": iter([b"body"])},
+            lambda: {"content": io.BytesIO(b"body")},
+            lambda: {"files": {"file": io.BytesIO(b"body")}},
+        ],
+        ids=["generator", "iterator", "file", "multipart"],
+    )
+    def test_sync_streamed_body_is_not_retried(
+        self,
+        flaky_forward_proxy: _ForwardProxy,
+        request_kwargs: Callable[[], dict[str, object]],
+    ):
+        with UiPathHttpxClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+        ) as client:
+            response = client.post(_TARGET, **request_kwargs())  # type: ignore[arg-type]
+        assert response.status_code == 503
+        assert len(flaky_forward_proxy.bodies) == 1
+
+    async def test_async_streamed_body_is_not_retried(self, flaky_forward_proxy: _ForwardProxy):
+        async def body() -> AsyncIterator[bytes]:
+            yield b"body"
+
+        async with UiPathHttpxAsyncClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+        ) as client:
+            response = await client.post(_TARGET, content=body())
+        assert response.status_code == 503
+        assert flaky_forward_proxy.bodies == [b"body"]

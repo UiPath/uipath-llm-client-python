@@ -10,6 +10,11 @@ HTTP headers when present in error responses. If the header specifies a wait
 time, that value is used (capped at max_delay). Otherwise, exponential backoff
 with jitter is applied.
 
+Only requests with a buffered body are retried: no body, bytes, str, JSON,
+form data, or a body already read into memory. Streamed bodies (iterators,
+generators, file-like objects and multipart uploads) are sent once, because
+a replay can fail or send different content.
+
 Example:
     >>> from uipath.llm_client.utils.retry import RetryableHTTPTransport, RetryConfig
     >>>
@@ -36,6 +41,7 @@ from typing import Any, Callable, NotRequired
 
 from httpx import (
     AsyncHTTPTransport,
+    ByteStream,
     ConnectError,
     HTTPTransport,
     RemoteProtocolError,
@@ -262,6 +268,10 @@ def _discarded_response(retry_state: RetryCallState) -> Response | None:
     return exception.response if isinstance(exception, UiPathAPIError) else None
 
 
+def _has_replayable_body(request: Request) -> bool:
+    return isinstance(request.stream, ByteStream)
+
+
 def _server_requested_retry(exception: BaseException) -> bool:
     """True when an error response carries a Retry-After / x-retry-after hint."""
     return isinstance(exception, UiPathAPIError) and exception.retry_after is not None
@@ -314,7 +324,7 @@ class RetryableHTTPTransport(HTTPTransport):
             The httpx Response. Returns error responses after retries are exhausted
             instead of raising exceptions.
         """
-        if self.retryer is None:
+        if self.retryer is None or not _has_replayable_body(request):
             return super().handle_request(request)
 
         parent_handle = super().handle_request
@@ -378,7 +388,7 @@ class RetryableAsyncHTTPTransport(AsyncHTTPTransport):
             The httpx Response. Returns error responses after retries are exhausted
             instead of raising exceptions.
         """
-        if self.retryer is None:
+        if self.retryer is None or not _has_replayable_body(request):
             return await super().handle_async_request(request)
 
         parent_handle = super().handle_async_request

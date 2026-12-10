@@ -12,6 +12,10 @@ from google.genai.types import (
 )
 from langchain_core.tools import InjectedToolArg, StructuredTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
+from openinference.instrumentation.langchain import LangChainInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 from uipath_langchain_client.clients.google.chat_models import UiPathChatGoogleGenerativeAI
 from uipath_langchain_client.factory import get_chat_model
@@ -133,6 +137,40 @@ def test_integration_tool_declarations_preserve_model_facing_schemas(
     assert "parametersJsonSchema" not in declarations["control"]
     assert "parameters_json_schema" not in declarations["control"]
     assert payload["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
+
+
+def test_integration_tool_trace_keeps_structured_definitions(
+    gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
+) -> None:
+    chat, _ = gemini_transport
+    categorize = _integration_tool("categorize", CategorizeInput)
+    control = {
+        "name": "control",
+        "description": "Ordinary tool",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
+    }
+    translate = _integration_tool("translate", TranslateInput)
+    tools = [categorize, control, translate]
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = LangChainInstrumentor()
+    instrumentor.instrument(tracer_provider=provider)
+    try:
+        chat.bind_tools(tools).invoke("Use a tool")
+    finally:
+        instrumentor.uninstrument()
+
+    (span,) = [span for span in exporter.get_finished_spans() if span.name == type(chat).__name__]
+    attributes = span.attributes or {}
+    expected_tools = [convert_to_openai_tool(tool) for tool in tools]
+    actual_tools = [
+        json.loads(str(attributes[f"llm.tools.{index}.tool.json_schema"]))
+        for index in range(len(expected_tools))
+    ]
+    assert actual_tools == expected_tools
+    assert json.loads(str(attributes["llm.invocation_parameters"]))["tools"] == expected_tools
 
 
 @pytest.mark.parametrize("tool_choice", ["required", "translate"])

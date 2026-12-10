@@ -1,5 +1,7 @@
+from __future__ import annotations
+
 from collections.abc import Callable, Sequence
-from typing import Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast
 
 from httpx import URL, Request
 from langchain_core.language_models import LanguageModelInput
@@ -31,6 +33,16 @@ except ImportError as e:
         "The 'google' extra is required to use UiPathChatGoogleGenerativeAI. "
         "Install it with: uv add uipath-langchain-client[google]"
     ) from e
+
+
+if TYPE_CHECKING:
+    from langchain_google_genai._function_utils import _ToolDict
+
+
+class _BoundGeminiTools(list[dict[str, Any]]):
+    def __init__(self, trace_schemas: list[dict[str, Any]], request_tools: list[Tool]) -> None:
+        super().__init__(trace_schemas)
+        self.request_tools = request_tools
 
 
 class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
@@ -92,16 +104,47 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
         )
         bound_tools = binding.kwargs["tools"]
         # Reuse the native formatter when the fallback has dumped its Google Tools.
-        if bound_tools and "function_declarations" in bound_tools[0]:
-            bound_tools = tools_to_format
-        formatted_tools = convert_to_genai_function_declarations(bound_tools)
+        used_fallback = bound_tools and "function_declarations" in bound_tools[0]
+        formatted_tools = convert_to_genai_function_declarations(
+            tools_to_format if used_fallback else bound_tools
+        )
         for formatted_tool in formatted_tools:
             if formatted_tool.function_declarations:
                 formatted_tool.function_declarations = [
                     integration_declarations.get(declaration.name or "", declaration)
                     for declaration in formatted_tool.function_declarations
                 ]
-        return binding.bind(tools=[*native_tools, *formatted_tools])
+        request_tools = [*native_tools, *formatted_tools]
+        if used_fallback:
+            trace_schemas = [
+                tool.model_dump(mode="json", exclude_none=True) for tool in request_tools
+            ]
+        else:
+            trace_schemas = [
+                tool.model_dump(mode="json", exclude_none=True) for tool in native_tools
+            ]
+            for tool in bound_tools:
+                declaration = integration_declarations.get(tool.get("function", {}).get("name"))
+                if declaration is not None:
+                    tool = {
+                        **tool,
+                        "function": {
+                            **tool["function"],
+                            "parameters": declaration.parameters_json_schema,
+                        },
+                    }
+                trace_schemas.append(tool)
+        return binding.bind(tools=_BoundGeminiTools(trace_schemas, request_tools))
+
+    def _format_tools(
+        self,
+        tools: Sequence[_ToolDict | Tool] | None = None,
+        functions: Sequence[FunctionDeclaration | dict[str, Any] | Callable[..., Any]]
+        | None = None,
+    ) -> list | None:
+        if isinstance(tools, _BoundGeminiTools):
+            tools = tools.request_tools
+        return super()._format_tools(tools, functions)
 
     @model_validator(mode="after")
     def setup_uipath_client(self) -> Self:

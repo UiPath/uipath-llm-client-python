@@ -219,12 +219,23 @@ def _build_retryer(
     exp_base = cfg.get("exp_base", _DEFAULT_EXP_BASE)
     jitter = cfg.get("jitter", _DEFAULT_JITTER)
 
-    before_sleep: Callable[..., Any] | None = None
+    log: Callable[[RetryCallState], None] | None = None
     if logger is not None:
-        before_sleep = before_sleep_log(logger, logging.WARNING)
+        log = before_sleep_log(logger, logging.WARNING)
 
-    retryer_class = AsyncRetrying if async_mode else Retrying
-    return retryer_class(
+    def before_sleep(retry_state: RetryCallState) -> None:
+        if (response := _discarded_response(retry_state)) is not None:
+            response.close()
+        if log is not None:
+            log(retry_state)
+
+    async def async_before_sleep(retry_state: RetryCallState) -> None:
+        if (response := _discarded_response(retry_state)) is not None:
+            await response.aclose()
+        if log is not None:
+            log(retry_state)
+
+    options: dict[str, Any] = dict(
         stop=stop_after_attempt(max_retries),
         wait=wait_retry_after_with_fallback(
             initial=initial_delay,
@@ -240,8 +251,15 @@ def _build_retryer(
             retry_if_exception(_server_requested_retry),
         ),
         reraise=True,
-        before_sleep=before_sleep,
     )
+    if async_mode:
+        return AsyncRetrying(**options, before_sleep=async_before_sleep)
+    return Retrying(**options, before_sleep=before_sleep)
+
+
+def _discarded_response(retry_state: RetryCallState) -> Response | None:
+    exception = retry_state.outcome.exception() if retry_state.outcome else None
+    return exception.response if isinstance(exception, UiPathAPIError) else None
 
 
 def _server_requested_retry(exception: BaseException) -> bool:

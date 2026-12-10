@@ -23,6 +23,7 @@ _PROXY_VARS = (
 )
 _TARGET = "http://llm-gateway.unresolvable.invalid/ping"
 _NO_DELAY = {"initial_delay": 0, "max_delay": 0, "jitter": 0}
+_ONE_CONNECTION = httpx.Limits(max_connections=1)
 
 
 @pytest.fixture(autouse=True)
@@ -231,7 +232,11 @@ class TestThroughForwardProxy:
         self, monkeypatch: pytest.MonkeyPatch, flaky_forward_proxy: _ForwardProxy
     ):
         monkeypatch.setenv("HTTP_PROXY", flaky_forward_proxy.url)
-        with UiPathHttpxClient(max_retries=2, retry_config=_NO_DELAY) as client:  # type: ignore[arg-type]
+        with UiPathHttpxClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            limits=_ONE_CONNECTION,
+        ) as client:
             response = client.get(_TARGET)
         assert response.status_code == 200
         assert len(flaky_forward_proxy.requests) == 2
@@ -240,7 +245,11 @@ class TestThroughForwardProxy:
         self, monkeypatch: pytest.MonkeyPatch, flaky_forward_proxy: _ForwardProxy
     ):
         monkeypatch.setenv("HTTP_PROXY", flaky_forward_proxy.url)
-        async with UiPathHttpxAsyncClient(max_retries=2, retry_config=_NO_DELAY) as client:  # type: ignore[arg-type]
+        async with UiPathHttpxAsyncClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            limits=_ONE_CONNECTION,
+        ) as client:
             response = await client.get(_TARGET)
         assert response.status_code == 200
         assert len(flaky_forward_proxy.requests) == 2

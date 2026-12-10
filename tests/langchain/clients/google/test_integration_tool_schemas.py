@@ -1,0 +1,168 @@
+import json
+from typing import Annotated, Any, Literal
+
+import httpx
+import pytest
+from google.genai.types import (
+    FunctionCallingConfig,
+    FunctionCallingConfigMode,
+    FunctionDeclaration,
+    Tool,
+    ToolConfig,
+)
+from langchain_core.tools import InjectedToolArg, StructuredTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from pydantic import BaseModel
+from uipath_langchain_client.clients.google.chat_models import UiPathChatGoogleGenerativeAI
+from uipath_langchain_client.factory import get_chat_model
+
+from tests.langchain.transports import route_transport
+from uipath.llm_client.settings import LLMGatewaySettings
+
+
+class CategorizeInput(BaseModel):
+    instructions: dict[str, str]
+    context: str | None = None
+    connection_id: Annotated[str, InjectedToolArg]
+
+
+class TranslateInput(BaseModel):
+    text: str
+    language: Literal["fr"] | Literal["ro"]
+
+
+def _integration_tool(name: str, schema: type[BaseModel]) -> StructuredTool:
+    return StructuredTool(
+        name=name,
+        description=f"Run {name}",
+        args_schema=schema,
+        func=lambda **kwargs: "",
+        metadata={"tool_type": "integration"},
+    )
+
+
+@pytest.fixture
+def gemini_transport(
+    monkeypatch: pytest.MonkeyPatch, llmgw_settings: LLMGatewaySettings
+) -> tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]]:
+    monkeypatch.setattr(
+        llmgw_settings,
+        "get_model_info",
+        lambda *args, **kwargs: {"vendor": "VertexAI", "modelFamily": "GoogleGemini"},
+    )
+    chat = get_chat_model("gemini-2.5-flash", client_settings=llmgw_settings)
+    assert isinstance(chat, UiPathChatGoogleGenerativeAI)
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        response = {
+            "candidates": [
+                {"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}
+            ],
+        }
+        if request.headers.get("X-UiPath-Streaming-Enabled") == "true":
+            return httpx.Response(
+                200,
+                text=f"data: {json.dumps(response)}\n\n",
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(200, json=response)
+
+    transport = httpx.MockTransport(handle)
+    route_transport(chat, transport, transport)
+    return chat, requests
+
+
+def _declarations(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        declaration["name"]: declaration
+        for tool in payload["tools"]
+        for declaration in tool.get("functionDeclarations", [])
+    }
+
+
+def _json_schema(declaration: dict[str, Any]) -> dict[str, Any]:
+    if "parametersJsonSchema" in declaration:
+        return declaration["parametersJsonSchema"]
+    return declaration["parameters_json_schema"]
+
+
+@pytest.mark.parametrize("with_builtin", [False, True])
+def test_integration_tool_declarations_preserve_model_facing_schemas(
+    gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
+    with_builtin: bool,
+) -> None:
+    chat, requests = gemini_transport
+    categorize = _integration_tool("categorize", CategorizeInput)
+    translate = _integration_tool("translate", TranslateInput)
+    control = {
+        "name": "control",
+        "description": "Ordinary tool",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
+    }
+    tools = [categorize, control, translate]
+    if with_builtin:
+        tools.append({"url_context": {}})
+    chat.bind_tools(
+        tools,
+        tool_config=ToolConfig(
+            function_calling_config=FunctionCallingConfig(mode=FunctionCallingConfigMode.ANY)
+        ),
+    ).invoke("Use a tool")
+
+    payload = json.loads(requests[0].content)
+    if with_builtin:
+        assert any("urlContext" in tool or "url_context" in tool for tool in payload["tools"])
+    declarations = _declarations(payload)
+    assert list(declarations) == ["categorize", "control", "translate"]
+    for tool in (categorize, translate):
+        declaration = declarations[tool.name]
+        assert declaration["description"] == tool.description
+        assert "parameters" not in declaration
+        assert _json_schema(declaration) == convert_to_openai_tool(tool)["function"]["parameters"]
+
+    schema = _json_schema(declarations["categorize"])
+    assert schema["properties"]["instructions"]["additionalProperties"] == {"type": "string"}
+    assert schema["required"] == ["instructions"]
+    assert "context" in schema["properties"]
+    assert "connection_id" not in schema["properties"]
+    choices = _json_schema(declarations["translate"])["properties"]["language"]
+    assert {choice["const"] for choice in choices["anyOf"]} == {"fr", "ro"}
+    assert declarations["control"]["parameters"]["properties"]["text"]["type"] == "STRING"
+    assert "parametersJsonSchema" not in declarations["control"]
+    assert "parameters_json_schema" not in declarations["control"]
+    assert payload["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
+
+
+@pytest.mark.parametrize("tool_choice", ["required", "translate"])
+async def test_integration_tool_streaming_with_native_tool_and_tool_choice(
+    gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
+    tool_choice: str,
+) -> None:
+    chat, requests = gemini_transport
+    translate = _integration_tool("translate", TranslateInput)
+    native_schema = {"type": "object", "properties": {"ok": {"const": True}}}
+    native = Tool(
+        function_declarations=[
+            FunctionDeclaration(name="native", parameters_json_schema=native_schema),
+        ]
+    )
+    bound = chat.bind_tools([translate, native], tool_choice=tool_choice)
+
+    assert "".join([chunk.text async for chunk in bound.astream("Use a tool")]) == "ok"
+
+    request = requests[0]
+    assert request.url.params["alt"] == "sse"
+    payload = json.loads(request.content)
+    declarations = _declarations(payload)
+    assert (
+        _json_schema(declarations["translate"])
+        == convert_to_openai_tool(translate)["function"]["parameters"]
+    )
+    assert _json_schema(declarations["native"]) == native_schema
+    config = payload["toolConfig"]["functionCallingConfig"]
+    assert config["mode"] == "ANY"
+    expected_names = {"translate", "native"} if tool_choice == "required" else {"translate"}
+    names = config.get("allowedFunctionNames") or config["allowed_function_names"]
+    assert set(names) == expected_names

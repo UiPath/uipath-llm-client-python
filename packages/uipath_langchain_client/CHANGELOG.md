@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.2] - 2026-12-14
+
+### Fixed
+- Preserve Integration Service tool schemas, including map values and dropdown choices, in Gemini requests.
+
 ## [1.24.1] - 2026-12-09
 
 ### Changed

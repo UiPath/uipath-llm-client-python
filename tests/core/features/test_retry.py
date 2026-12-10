@@ -481,6 +481,56 @@ class TestLegacyParityEndToEnd:
 
         assert calls["n"] == 3
 
+    def test_connect_error_is_retried_with_logger(self):
+        calls = {"n": 0}
+
+        def raise_connect_error(
+            self: httpx.HTTPTransport, request: httpx.Request
+        ) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("connection refused", request=request)
+
+        client = UiPathHttpxClient(
+            base_url="https://example.com",
+            max_retries=3,
+            retry_config=_NO_DELAY_CONFIG,
+            logger=logging.getLogger("retry-test"),
+        )
+        try:
+            with patch.object(httpx.HTTPTransport, "handle_request", raise_connect_error):
+                with pytest.raises(httpx.ConnectError):
+                    client.post("/anything", json={})
+        finally:
+            client.close()
+
+        assert calls["n"] == 3
+
+    async def test_async_connect_error_is_retried_with_logger(self):
+        calls = {"n": 0}
+
+        async def raise_connect_error(
+            self: httpx.AsyncHTTPTransport, request: httpx.Request
+        ) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("connection refused", request=request)
+
+        client = UiPathHttpxAsyncClient(
+            base_url="https://example.com",
+            max_retries=3,
+            retry_config=_NO_DELAY_CONFIG,
+            logger=logging.getLogger("retry-test"),
+        )
+        try:
+            with patch.object(
+                httpx.AsyncHTTPTransport, "handle_async_request", raise_connect_error
+            ):
+                with pytest.raises(httpx.ConnectError):
+                    await client.post("/anything", json={})
+        finally:
+            await client.aclose()
+
+        assert calls["n"] == 3
+
     def test_remote_protocol_error_is_retried_then_raised(self):
         """Connection reset mid-exchange (legacy Vertex retryer parity)."""
         calls = {"n": 0}

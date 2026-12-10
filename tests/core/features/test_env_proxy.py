@@ -41,10 +41,19 @@ def _mount_transports(client: httpx.Client | httpx.AsyncClient) -> dict[str, obj
 
 
 class _ForwardProxy:
-    def __init__(self, fail_first: int = 0) -> None:
+    def __init__(
+        self,
+        fail_first: int = 0,
+        fail_status: int = 503,
+        fail_headers: dict[str, str] | None = None,
+        fail_body: bytes = b"",
+    ) -> None:
         self.requests: list[str] = []
         self.bodies: list[bytes] = []
         self.fail_first = fail_first
+        self.fail_status = fail_status
+        self.fail_headers = fail_headers or {}
+        self.fail_body = fail_body
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -65,9 +74,12 @@ class _ForwardProxy:
             def do_GET(self) -> None:
                 outer.requests.append(self.path)
                 if len(outer.requests) <= outer.fail_first:
-                    self.send_response(503)
-                    self.send_header("Content-Length", "0")
+                    self.send_response(outer.fail_status)
+                    for name, value in outer.fail_headers.items():
+                        self.send_header(name, value)
+                    self.send_header("Content-Length", str(len(outer.fail_body)))
                     self.end_headers()
+                    self.wfile.write(outer.fail_body)
                     return
                 body = b"via-proxy"
                 self.send_response(200)
@@ -97,6 +109,20 @@ def forward_proxy() -> Iterator[_ForwardProxy]:
 @pytest.fixture
 def flaky_forward_proxy() -> Iterator[_ForwardProxy]:
     proxy = _ForwardProxy(fail_first=1)
+    yield proxy
+    proxy.close()
+
+
+@pytest.fixture
+def retry_after_forward_proxy() -> Iterator[_ForwardProxy]:
+    proxy = _ForwardProxy(fail_first=1, fail_status=429, fail_headers={"Retry-After": "0"})
+    yield proxy
+    proxy.close()
+
+
+@pytest.fixture
+def exhausted_forward_proxy() -> Iterator[_ForwardProxy]:
+    proxy = _ForwardProxy(fail_first=100, fail_body=b"upstream-overloaded")
     yield proxy
     proxy.close()
 
@@ -328,3 +354,103 @@ class TestThroughForwardProxy:
             response = await client.post(_TARGET, content=body())
         assert response.status_code == 503
         assert flaky_forward_proxy.bodies == [b"body"]
+
+    def test_sync_retry_after_response_is_released(self, retry_after_forward_proxy: _ForwardProxy):
+        with UiPathHttpxClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=retry_after_forward_proxy.url,
+            limits=_ONE_CONNECTION,
+        ) as client:
+            response = client.get(_TARGET)
+        assert response.status_code == 200
+        assert len(retry_after_forward_proxy.requests) == 2
+
+    async def test_async_retry_after_response_is_released(
+        self, retry_after_forward_proxy: _ForwardProxy
+    ):
+        async with UiPathHttpxAsyncClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=retry_after_forward_proxy.url,
+            limits=_ONE_CONNECTION,
+        ) as client:
+            response = await client.get(_TARGET)
+        assert response.status_code == 200
+        assert len(retry_after_forward_proxy.requests) == 2
+
+    def test_sync_final_error_response_stays_readable(self, exhausted_forward_proxy: _ForwardProxy):
+        with UiPathHttpxClient(
+            max_retries=3,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=exhausted_forward_proxy.url,
+            limits=_ONE_CONNECTION,
+        ) as client:
+            response = client.get(_TARGET)
+        assert response.status_code == 503
+        assert response.content == b"upstream-overloaded"
+        assert len(exhausted_forward_proxy.requests) == 3
+
+    async def test_async_final_error_response_stays_readable(
+        self, exhausted_forward_proxy: _ForwardProxy
+    ):
+        async with UiPathHttpxAsyncClient(
+            max_retries=3,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=exhausted_forward_proxy.url,
+            limits=_ONE_CONNECTION,
+        ) as client:
+            response = await client.get(_TARGET)
+        assert response.status_code == 503
+        assert response.content == b"upstream-overloaded"
+        assert len(exhausted_forward_proxy.requests) == 3
+
+    def test_sync_body_read_into_memory_is_retried(self, flaky_forward_proxy: _ForwardProxy):
+        with UiPathHttpxClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+            event_hooks={"request": [lambda request: request.read()]},
+        ) as client:
+            response = client.post(_TARGET, content=(chunk for chunk in [b"body"]))
+        assert response.status_code == 200
+        assert flaky_forward_proxy.bodies == [b"body", b"body"]
+
+    async def test_async_body_read_into_memory_is_retried(self, flaky_forward_proxy: _ForwardProxy):
+        async def read_request(request: httpx.Request) -> None:
+            await request.aread()
+
+        async def body() -> AsyncIterator[bytes]:
+            yield b"body"
+
+        async with UiPathHttpxAsyncClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+            event_hooks={"request": [read_request]},
+        ) as client:
+            response = await client.post(_TARGET, content=body())
+        assert response.status_code == 200
+        assert flaky_forward_proxy.bodies == [b"body", b"body"]
+
+    @pytest.mark.parametrize(
+        "request_kwargs",
+        [
+            {"json": {"key": "value"}},
+            {"content": b"body"},
+            {"data": {"key": "value"}},
+        ],
+        ids=["json", "bytes", "form"],
+    )
+    async def test_async_replayable_body_is_retried(
+        self, flaky_forward_proxy: _ForwardProxy, request_kwargs: dict[str, object]
+    ):
+        async with UiPathHttpxAsyncClient(
+            max_retries=2,
+            retry_config=_NO_DELAY,  # type: ignore[arg-type]
+            proxy=flaky_forward_proxy.url,
+        ) as client:
+            response = await client.post(_TARGET, **request_kwargs)  # type: ignore[arg-type]
+        assert response.status_code == 200
+        first, second = flaky_forward_proxy.bodies
+        assert first == second != b""

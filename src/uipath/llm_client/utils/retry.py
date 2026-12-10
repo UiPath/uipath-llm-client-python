@@ -241,26 +241,25 @@ def _build_retryer(
         if log is not None:
             log(retry_state)
 
-    options: dict[str, Any] = dict(
-        stop=stop_after_attempt(max_retries),
-        wait=wait_retry_after_with_fallback(
-            initial=initial_delay,
-            max=max_delay,
-            exp_base=exp_base,
-            jitter=jitter,
-        ),
-        # Retry on the configured exception types, and additionally on ANY
-        # error response carrying a Retry-After header — the server explicitly
-        # asked for a retry, regardless of status code (legacy-client parity).
-        retry=retry_any(
-            retry_if_exception_type(retry_on),
-            retry_if_exception(_server_requested_retry),
-        ),
-        reraise=True,
+    stop = stop_after_attempt(max_retries)
+    wait = wait_retry_after_with_fallback(
+        initial=initial_delay,
+        max=max_delay,
+        exp_base=exp_base,
+        jitter=jitter,
+    )
+    # Retry on the configured exception types, and additionally on ANY
+    # error response carrying a Retry-After header — the server explicitly
+    # asked for a retry, regardless of status code (legacy-client parity).
+    retry = retry_any(
+        retry_if_exception_type(retry_on),
+        retry_if_exception(_server_requested_retry),
     )
     if async_mode:
-        return AsyncRetrying(**options, before_sleep=async_before_sleep)
-    return Retrying(**options, before_sleep=before_sleep)
+        return AsyncRetrying(
+            stop=stop, wait=wait, retry=retry, before_sleep=async_before_sleep, reraise=True
+        )
+    return Retrying(stop=stop, wait=wait, retry=retry, before_sleep=before_sleep, reraise=True)
 
 
 def _discarded_response(retry_state: RetryCallState) -> Response | None:

@@ -1,6 +1,12 @@
-from typing import Self
+from collections.abc import Callable, Sequence
+from typing import Any, Self
 
 from httpx import URL, Request
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field, model_validator
 
 from uipath_langchain_client.base_client import UiPathBaseChatModel
@@ -14,7 +20,11 @@ from uipath_langchain_client.settings import (
 
 try:
     from google.genai.client import Client
-    from google.genai.types import HttpOptions
+    from google.genai.types import FunctionDeclaration, HttpOptions, Tool, ToolConfig
+    from langchain_google_genai._function_utils import (
+        _ToolChoiceType,
+        convert_to_genai_function_declarations,
+    )
     from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
 except ImportError as e:
     raise ImportError(
@@ -37,6 +47,56 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
     model: str = Field(default="", alias="model_name")
     project: str | None = "PLACEHOLDER"
     location: str | None = "PLACEHOLDER"
+
+    def bind_tools(
+        self,
+        tools: Sequence[dict[str, Any] | type | Callable[..., Any] | BaseTool | Tool],
+        tool_config: dict | ToolConfig | None = None,
+        *,
+        tool_choice: _ToolChoiceType | bool | None = None,
+        **kwargs: Any,
+    ) -> Runnable[LanguageModelInput, AIMessage]:
+        """Bind tools using native JSON Schema for function parameters."""
+        formatted_tools: list[Tool] = []
+        declarations: list[FunctionDeclaration] = []
+
+        for tool in tools:
+            if isinstance(tool, Tool):
+                formatted_tools.append(tool)
+                continue
+
+            try:
+                converted = convert_to_openai_tool(tool)
+            except ValueError:
+                # Gemini built-ins and vendor-specific tool dictionaries.
+                formatted_tools.extend(convert_to_genai_function_declarations([tool]))
+                continue
+
+            function = converted.get("function")
+            if converted.get("type") != "function" or function is None:
+                formatted_tools.extend(convert_to_genai_function_declarations([tool]))
+                continue
+
+            parameters = function.get("parameters")
+            if parameters in ({}, {"type": "object", "properties": {}}):
+                parameters = None
+
+            # The upstream Schema conversion filters out additionalProperties and const.
+            declarations.append(
+                FunctionDeclaration(
+                    name=function["name"],
+                    description=function.get("description") or None,
+                    parameters_json_schema=parameters,
+                )
+            )
+
+        if declarations:
+            formatted_tools.append(Tool(function_declarations=declarations))
+        if tool_choice:
+            kwargs["tool_choice"] = tool_choice
+        if tool_config:
+            kwargs["tool_config"] = tool_config
+        return self.bind(tools=formatted_tools, **kwargs)
 
     @model_validator(mode="after")
     def setup_uipath_client(self) -> Self:

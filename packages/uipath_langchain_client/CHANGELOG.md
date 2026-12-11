@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.2] - 2026-12-11
+
+### Fixed
+- Preserve map values, dropdown constraints, and nested tool arguments in Gemini requests by sending function parameters as JSON Schema. [PC-5839]
+
 ## [1.24.1] - 2026-12-09
 
 ### Changed

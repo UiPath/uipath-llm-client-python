@@ -7,6 +7,7 @@ import httpx
 import pytest
 from google.genai import types
 from langchain_core.tools import StructuredTool
+from langgraph.prebuilt import create_react_agent
 from uipath_langchain_client.clients.google.chat_models import UiPathChatGoogleGenerativeAI
 
 from tests.langchain.transports import route_transport
@@ -175,3 +176,70 @@ def test_tool_config_is_forwarded(
     bound.invoke("Respond without a tool")
 
     assert payload["toolConfig"]["functionCallingConfig"] == {"mode": "NONE"}
+
+
+@pytest.mark.parametrize("tool_count", [1, 2])
+def test_prebound_model_can_build_react_agent(
+    gemini_request: tuple[UiPathChatGoogleGenerativeAI, dict[str, Any]], tool_count: int
+) -> None:
+    model, _ = gemini_request
+    tools = [
+        StructuredTool(name=name, description="Integration Service tool", args_schema={})
+        for name in ("categorize", "translate")[:tool_count]
+    ]
+
+    agent = create_react_agent(model.bind_tools(tools), tools)
+
+    assert "agent" in agent.nodes
+
+
+@pytest.mark.parametrize(
+    "built_in", [{}, {"url_context": {}}], ids=["function-only", "with-builtin"]
+)
+def test_gemini_declaration_dictionary_preserves_map_schema(
+    gemini_request: tuple[UiPathChatGoogleGenerativeAI, dict[str, Any]],
+    built_in: dict[str, Any],
+) -> None:
+    model, payload = gemini_request
+    parameters = {
+        "type": "object",
+        "properties": {
+            "categories": {"type": "object", "additionalProperties": {"type": "string"}}
+        },
+        "required": ["categories"],
+    }
+    declarations = {
+        "function_declarations": [{"name": "categorize", "parameters": parameters}],
+        **built_in,
+    }
+
+    model.bind_tools([declarations]).invoke("Categorize the text")
+
+    assert payload["tools"] == [
+        *([{"urlContext": {}}] if built_in else []),
+        {"functionDeclarations": [{"name": "categorize", "parametersJsonSchema": parameters}]},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("schema_fields", "expected_fields"),
+    [
+        pytest.param({}, {}, id="absent"),
+        pytest.param({"parameters": {}}, {"parametersJsonSchema": {}}, id="empty-schema"),
+        pytest.param(
+            {"parameters": {"type": "object", "properties": {}}},
+            {"parametersJsonSchema": {"type": "object", "properties": {}}},
+            id="empty-object-schema",
+        ),
+    ],
+)
+def test_explicit_empty_schemas_reach_gemini(
+    gemini_request: tuple[UiPathChatGoogleGenerativeAI, dict[str, Any]],
+    schema_fields: dict[str, Any],
+    expected_fields: dict[str, Any],
+) -> None:
+    model, payload = gemini_request
+
+    model.bind_tools([{"name": "finish", **schema_fields}]).invoke("Finish the run")
+
+    assert payload["tools"] == [{"functionDeclarations": [{"name": "finish", **expected_fields}]}]

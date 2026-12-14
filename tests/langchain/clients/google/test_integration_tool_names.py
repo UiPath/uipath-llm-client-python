@@ -208,10 +208,12 @@ def test_direct_native_tools_are_not_mutated(
             mode=FunctionCallingConfigMode.ANY, allowed_function_names=[NAME]
         )
     )
-    before = tool.model_dump(), config.model_dump()
+    original_tool = tool.model_dump()
+    original_config = config.model_dump()
     reply = chat.invoke("Look up a report", tools=[tool], tool_config=config)
     assert reply.tool_calls[0]["name"] == NAME
-    assert (tool.model_dump(), config.model_dump()) == before
+    assert tool.model_dump() == original_tool
+    assert config.model_dump() == original_config
     body = json.loads(requests[0].content)
     assert body["tools"][0]["functionDeclarations"][0]["name"] == ALIAS
     choice = body["toolConfig"]["functionCallingConfig"]
@@ -224,8 +226,9 @@ def test_ambiguous_names_fail_before_transport(
     names: tuple[str, str],
 ) -> None:
     chat, requests = gemini_transport
+    bound = chat.bind_tools([_lookup(name) for name in names])
     with pytest.raises(UiPathError) as error:
-        chat.bind_tools([_lookup(name) for name in names]).invoke("Look up a report")
+        bound.invoke("Look up a report")
     assert isinstance(error.value.__cause__, ValueError)
     assert all(repr(name) in str(error.value) for name in names)
     assert not requests

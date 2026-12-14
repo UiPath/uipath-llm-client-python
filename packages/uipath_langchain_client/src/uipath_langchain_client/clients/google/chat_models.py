@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator, Generator, Sequence
+from collections.abc import AsyncGenerator, Callable, Generator, Sequence
 from typing import Any, Self
 
 from httpx import URL, Request
@@ -18,7 +18,7 @@ from uipath_langchain_client.settings import (
 
 try:
     from google.genai.client import Client
-    from google.genai.types import HttpOptions, Tool
+    from google.genai.types import Content, HttpOptions, Tool
     from langchain_google_genai import ChatGoogleGenerativeAI
 except ImportError as e:
     raise ImportError(
@@ -98,15 +98,8 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
             return alias
 
         # Native Tool and ToolConfig objects can be shared with the caller.
-        for i, tool in enumerate(config.tools or ()):
-            for j, declaration in enumerate(tool.function_declarations or ()):
-                name = declaration.name
-                if name and (alias := gemini_name(name)) != name:
-                    if config.tools[i] is tool:
-                        config.tools[i] = tool.model_copy(deep=True)
-                    config.tools[i].function_declarations[j].name = alias
-                    if _original_names is not None:
-                        _original_names[alias] = name
+        for index, tool in enumerate(config.tools or ()):
+            config.tools[index] = self._rename_declarations(tool, gemini_name, _original_names)
 
         calling = config.tool_config and config.tool_config.function_calling_config
         if calling and calling.allowed_function_names:
@@ -115,13 +108,41 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
                 config.tool_config = config.tool_config.model_copy(deep=True)
                 config.tool_config.function_calling_config.allowed_function_names = allowed
 
+        self._rename_history(request["contents"], gemini_name)
+        return request
+
+    @staticmethod
+    def _rename_declarations(
+        tool: Tool,
+        gemini_name: Callable[[str], str],
+        original_names: dict[str, str] | None,
+    ) -> Tool:
+        if not tool.function_declarations:
+            return tool
+
+        renamed = None
+        for index, declaration in enumerate(tool.function_declarations):
+            name = declaration.name
+            if not name or (alias := gemini_name(name)) == name:
+                continue
+            if renamed is None:
+                renamed = tool.function_declarations.copy()
+            renamed[index] = declaration.model_copy(update={"name": alias})
+            if original_names is not None:
+                original_names[alias] = name
+
+        if renamed is None:
+            return tool
+        return tool.model_copy(update={"function_declarations": renamed})
+
+    @staticmethod
+    def _rename_history(contents: Sequence[Content], gemini_name: Callable[[str], str]) -> None:
         # History may include tools that are no longer bound.
-        for content in request["contents"]:
+        for content in contents:
             for part in content.parts or ():
                 for function in (part.function_call, part.function_response):
                     if function and function.name:
                         function.name = gemini_name(function.name)
-        return request
 
     @staticmethod
     def _restore_tool_names(message: BaseMessage, names: dict[str, str]) -> None:

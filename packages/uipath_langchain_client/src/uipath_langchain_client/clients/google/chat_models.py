@@ -1,4 +1,5 @@
-from typing import Self
+from collections.abc import Sequence
+from typing import Any, Self
 
 from httpx import URL, Request
 from pydantic import Field, model_validator
@@ -14,8 +15,8 @@ from uipath_langchain_client.settings import (
 
 try:
     from google.genai.client import Client
-    from google.genai.types import HttpOptions
-    from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
+    from google.genai.types import HttpOptions, Tool
+    from langchain_google_genai import ChatGoogleGenerativeAI
 except ImportError as e:
     raise ImportError(
         "The 'google' extra is required to use UiPathChatGoogleGenerativeAI. "
@@ -37,6 +38,42 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
     model: str = Field(default="", alias="model_name")
     project: str | None = "PLACEHOLDER"
     location: str | None = "PLACEHOLDER"
+
+    def _format_tools(
+        self,
+        tools: Sequence[Any] | None = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> list[Tool] | None:
+        if not isinstance(tools, Sequence):
+            return super()._format_tools(tools, *args, **kwargs)
+
+        # Native Google tools and mixed built-ins may already have been converted
+        # at bind time, leaving no original function schemas to restore.
+        schemas: dict[str, dict[str, Any]] = {}
+        request_tools = None
+        for index, tool in enumerate(tools):
+            match tool:
+                case {"type": "function", "function": {"name": name} as function}:
+                    # LangChain writes parameters in place and its legacy Schema
+                    # conversion can reject valid JSON Schema before we restore it.
+                    if request_tools is None:
+                        request_tools = list(tools)
+                    function = dict(function)
+                    if isinstance(function.get("parameters"), dict):
+                        schemas[name] = function.pop("parameters")
+                    request_tools[index] = {**tool, "function": function}
+
+        formatted = super()._format_tools(request_tools or tools, *args, **kwargs)
+        if not schemas:
+            return formatted
+
+        for tool in formatted or ():
+            for declaration in tool.function_declarations or ():
+                if declaration.name is not None and declaration.name in schemas:
+                    declaration.parameters = None
+                    declaration.parameters_json_schema = schemas[declaration.name]
+        return formatted
 
     @model_validator(mode="after")
     def setup_uipath_client(self) -> Self:

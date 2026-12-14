@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.2] - 2026-12-14
+
+### Fixed
+- Preserve JSON schemas for Gemini function tools, including map values and literal choices. When native Google tools or built-ins cause LangChain to convert the entire list at bind time, the original schemas are unavailable.
+
 ## [1.24.1] - 2026-12-09
 
 ### Changed

@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.3] - 2026-12-14
+
+### Fixed
+- `UiPathChatOpenAI` and `UiPathAzureChatOpenAI` drop, with a warning, `model_settings` keys that neither `chat.completions.create()` nor `responses.create()` of the openai SDK accepts, instead of routing them into `model_kwargs`. A setting saved for another vendor's model (e.g. Anthropic's `output_config` left in agent.json after a switch to a GPT model) made the SDK raise `TypeError` before any request, failing every call.
+
 ## [1.24.2] - 2026-12-14
 
 ### Fixed

@@ -1,4 +1,5 @@
-from collections.abc import Awaitable, Callable
+import inspect
+from collections.abc import Awaitable, Callable, Container
 from typing import Self
 
 from httpx import Request
@@ -20,11 +21,33 @@ from uipath_langchain_client.settings import (
 try:
     from langchain_openai.chat_models import AzureChatOpenAI, ChatOpenAI
     from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
+    from openai.resources.chat.completions import Completions
+    from openai.resources.responses import Responses
 except ImportError as e:
     raise ImportError(
         "The 'openai' extra is required to use UiPathChatOpenAI and UiPathAzureChatOpenAI. "
         "Install it with: uv add uipath-langchain-client[openai]"
     ) from e
+
+
+def _sdk_request_keys(*methods: Callable[..., object]) -> frozenset[str] | None:
+    """The keyword arguments the given SDK methods accept, or ``None`` if any of
+    them takes ``**kwargs`` (then every key is accepted)."""
+    keys: set[str] = set()
+    for method in methods:
+        for name, param in inspect.signature(method).parameters.items():
+            if param.kind is inspect.Parameter.VAR_KEYWORD:
+                return None
+            if name != "self":
+                keys.add(name)
+    return frozenset(keys)
+
+
+# LangChain sends model_kwargs as keyword arguments of chat.completions.create() or
+# responses.create() (it picks the API per call, and renames the Chat Completions
+# keys it moves to the Responses API), and the openai SDK raises TypeError on any
+# other key. A key either method accepts is forwarded.
+_OPENAI_REQUEST_KEYS = _sdk_request_keys(Completions.create, Responses.create)
 
 
 class UiPathChatOpenAI(UiPathBaseChatModel, OpenAIToolCallExtrasMixin, ChatOpenAI):  # type: ignore[override]
@@ -41,6 +64,9 @@ class UiPathChatOpenAI(UiPathBaseChatModel, OpenAIToolCallExtrasMixin, ChatOpenA
     openai_api_key: SecretStr | None | Callable[[], str] | Callable[[], Awaitable[str]] = Field(
         alias="api_key", default=SecretStr("PLACEHOLDER")
     )
+
+    def _model_kwargs_request_keys(self) -> Container[str] | None:
+        return _OPENAI_REQUEST_KEYS
 
     @model_validator(mode="after")
     def setup_uipath_client(self) -> Self:
@@ -97,6 +123,9 @@ class UiPathAzureChatOpenAI(UiPathBaseChatModel, AzureChatOpenAI):  # type: igno
     azure_endpoint: str | None = Field(default="PLACEHOLDER")
     openai_api_version: str | None = Field(default="PLACEHOLDER", alias="api_version")
     openai_api_key: SecretStr | None = Field(default=SecretStr("PLACEHOLDER"), alias="api_key")
+
+    def _model_kwargs_request_keys(self) -> Container[str] | None:
+        return _OPENAI_REQUEST_KEYS
 
     @model_validator(mode="after")
     def setup_uipath_client(self) -> Self:

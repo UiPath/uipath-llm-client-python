@@ -536,16 +536,92 @@ class TestModelSettingsApplied:
         with patch.dict(os.environ, env, clear=True):
             return LLMGatewaySettings()
 
-    def test_openai_native_key_set_unknown_key_to_model_kwargs(self, settings: UiPathBaseSettings):
+    def test_openai_native_key_set_sdk_key_to_model_kwargs(self, settings: UiPathBaseSettings):
         from uipath_langchain_client.clients.openai.chat_models import UiPathChatOpenAI
 
         model = UiPathChatOpenAI(
             model="some-openai-model",
             settings=settings,
             model_details={},
-            model_settings={"reasoning_effort": "high", "made_up_key": 1},
+            model_settings={"reasoning_effort": "high", "prompt_cache_key": "agent-1"},
         )
         assert model.reasoning_effort == "high"
+        assert model.model_kwargs == {"prompt_cache_key": "agent-1"}
+
+    @pytest.mark.parametrize("client_class_name", ["UiPathChatOpenAI", "UiPathAzureChatOpenAI"])
+    def test_openai_drops_keys_the_sdk_rejects(
+        self,
+        settings: UiPathBaseSettings,
+        caplog: pytest.LogCaptureFixture,
+        client_class_name: str,
+    ):
+        """PC-5895: an Anthropic setting left in agent.json after the agent moved to
+        an OpenAI model must not reach model_kwargs: the openai SDK raises TypeError
+        on it before any request, failing every run."""
+        from uipath_langchain_client.clients.openai import chat_models
+
+        client_class = getattr(chat_models, client_class_name)
+        with caplog.at_level("WARNING"):
+            model = client_class(
+                model="gpt-6.1-sol-deployment",
+                settings=settings,
+                model_details={},
+                model_settings={
+                    "output_config": {"effort": "low"},
+                    "thinking": {"type": "adaptive"},
+                    "made_up_key": 1,
+                    "reasoning_effort": "low",
+                },
+            )
+        assert model.reasoning_effort == "low"
+        assert model.model_kwargs == {}
+        assert "['output_config', 'thinking', 'made_up_key']" in caplog.text
+        assert "gpt-6.1-sol-deployment" in caplog.text
+
+    @pytest.mark.parametrize("use_responses_api", [True, False])
+    def test_openai_request_payload_binds_to_sdk_create(
+        self, settings: UiPathBaseSettings, use_responses_api: bool
+    ):
+        """The payload LangChain builds from the settings binds to the openai SDK
+        method it calls, which is where the stale key raised
+        "AsyncResponses.create() got an unexpected keyword argument 'output_config'"."""
+        import inspect
+
+        from langchain_core.messages import HumanMessage
+        from openai.resources.chat.completions import AsyncCompletions
+        from openai.resources.responses import AsyncResponses
+        from uipath_langchain_client.clients.openai.chat_models import UiPathChatOpenAI
+
+        model = UiPathChatOpenAI(
+            model="gpt-6.1-sol-deployment",
+            settings=settings,
+            model_details={},
+            use_responses_api=use_responses_api,
+            model_settings={
+                "output_config": {"effort": "low"},
+                "reasoning_effort": "low",
+                "prompt_cache_key": "agent-1",
+            },
+        )
+        payload = model._get_request_payload([HumanMessage("hi")])  # pyright: ignore[reportPrivateUsage]
+        create = AsyncResponses.create if use_responses_api else AsyncCompletions.create
+        inspect.signature(create).bind(None, **payload)
+        assert "output_config" not in payload
+        assert payload["prompt_cache_key"] == "agent-1"
+
+    def test_non_openai_client_still_forwards_unknown_keys(self, settings: UiPathBaseSettings):
+        """Only clients that declare their SDK's request keys filter; the rest keep
+        forwarding non-field keys to model_kwargs verbatim."""
+        from uipath_langchain_client.clients.anthropic.chat_models import (
+            UiPathChatAnthropic,
+        )
+
+        model = UiPathChatAnthropic(
+            model="anthropic.claude-sonnet-4-6",
+            settings=settings,
+            model_details={},
+            model_settings={"made_up_key": 1},
+        )
         assert model.model_kwargs == {"made_up_key": 1}
 
     def test_anthropic_native_keys_set_verbatim(self, settings: UiPathBaseSettings):

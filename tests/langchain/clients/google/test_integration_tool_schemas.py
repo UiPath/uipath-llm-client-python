@@ -6,7 +6,9 @@ import pytest
 from google.genai.types import (
     FunctionCallingConfig,
     FunctionCallingConfigMode,
+    Tool,
     ToolConfig,
+    UrlContext,
 )
 from langchain_core.tools import InjectedToolArg, StructuredTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -149,6 +151,17 @@ def test_google_builtin_uses_upstream_fallback(
     payload = json.loads(requests[0].content)
     assert any("urlContext" in item for item in payload["tools"])
     assert "parameters" in _declarations(payload)["categorize"]
+
+
+@pytest.mark.parametrize("native", [Tool(url_context=UrlContext()), {"url_context": {}}])
+def test_single_google_builtin_uses_upstream_fallback(
+    gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
+    native: Tool | dict[str, Any],
+) -> None:
+    chat, requests = gemini_transport
+    chat.invoke("Use a tool", tools=native)
+
+    assert json.loads(requests[0].content)["tools"] == [{"urlContext": {}}]
 
 
 def test_integration_tool_trace_keeps_structured_definitions(

@@ -45,15 +45,20 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
         *args: Any,
         **kwargs: Any,
     ) -> list[Tool] | None:
+        if not isinstance(tools, Sequence):
+            return super()._format_tools(tools, *args, **kwargs)
+
         # Native Google tools and mixed built-ins may already have been converted
         # at bind time, leaving no original function schemas to restore.
         schemas: dict[str, dict[str, Any]] = {}
-        request_tools = list(tools or ())
-        for index, tool in enumerate(request_tools):
+        request_tools = None
+        for index, tool in enumerate(tools):
             match tool:
                 case {"type": "function", "function": {"name": name} as function}:
                     # LangChain writes parameters in place and its legacy Schema
                     # conversion can reject valid JSON Schema before we restore it.
+                    if request_tools is None:
+                        request_tools = list(tools)
                     function = dict(function)
                     if isinstance(function.get("parameters"), dict):
                         schemas[name] = function.pop("parameters")

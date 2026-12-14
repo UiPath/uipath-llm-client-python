@@ -75,12 +75,16 @@ class UiPathChatGoogleGenerativeAI(UiPathBaseChatModel, ChatGoogleGenerativeAI):
         functions: Sequence[FunctionDeclaration | dict[str, Any] | Callable[..., Any]]
         | None = None,
     ) -> list | None:
-        formatted = super()._format_tools(tools, functions)
         schemas = {}
-        for tool in tools or ():
+        request_tools = list(tools or ())
+        for index, tool in enumerate(request_tools):
             match tool:
-                case {"tool_type": "integration", "function": {"name": name, "parameters": schema}}:
-                    schemas[name] = schema
+                case {"tool_type": "integration", "function": dict() as function}:
+                    schemas[function["name"]] = function["parameters"]
+                    # LangChain overwrites parameters in place for schemas without properties.
+                    request_tools[index] = {**tool, "function": function.copy()}
+
+        formatted = super()._format_tools(request_tools, functions)
         for tool in formatted or ():
             for declaration in tool.function_declarations or ():
                 if declaration.name in schemas:

@@ -202,3 +202,19 @@ async def test_integration_tool_streaming_with_tool_choice(
     assert config["mode"] == "ANY"
     names = config.get("allowedFunctionNames") or config["allowed_function_names"]
     assert set(names) == {"translate"}
+
+
+def test_repeated_invocations_preserve_empty_object_schema(
+    gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
+) -> None:
+    class EmptyInput(BaseModel):
+        pass
+
+    chat, requests = gemini_transport
+    tool = _integration_tool("refresh", EmptyInput)
+    expected = convert_to_openai_tool(tool)["function"]["parameters"]
+    bound = chat.bind_tools([tool])
+    for _ in range(2):
+        bound.invoke("Refresh")
+        declaration = _declarations(json.loads(requests[-1].content))["refresh"]
+        assert _json_schema(declaration) == expected

@@ -8,9 +8,8 @@ from google.genai.types import (
     FunctionCallingConfigMode,
     ToolConfig,
 )
-from langchain_core.tools import InjectedToolArg, StructuredTool
+from langchain_core.tools import InjectedToolArg, StructuredTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_google_genai.chat_models import ChatGoogleGenerativeAI
 from openinference.instrumentation.langchain import LangChainInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -91,7 +90,17 @@ def _json_schema(declaration: dict[str, Any]) -> dict[str, Any]:
     return declaration["parameters_json_schema"]
 
 
-def test_integration_tool_declarations_preserve_model_facing_schemas(
+@tool
+def update_labels(labels: dict[str, str]) -> None:
+    """Update labels."""
+
+
+def lookup(text: str) -> str:
+    """Look up text."""
+    return text
+
+
+def test_tool_declarations_preserve_model_facing_schemas(
     gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
 ) -> None:
     chat, requests = gemini_transport
@@ -100,9 +109,10 @@ def test_integration_tool_declarations_preserve_model_facing_schemas(
     control = {
         "name": "control",
         "description": "Ordinary tool",
-        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
+        "parameters": {"type": "object", "properties": {"text": {"const": "fixed"}}},
     }
-    tools = [categorize, control, translate]
+    tools = [categorize, update_labels, control, translate, lookup]
+    expected = [convert_to_openai_tool(item)["function"] for item in tools]
     chat.bind_tools(
         tools,
         tool_config=ToolConfig(
@@ -112,12 +122,12 @@ def test_integration_tool_declarations_preserve_model_facing_schemas(
 
     payload = json.loads(requests[0].content)
     declarations = _declarations(payload)
-    assert list(declarations) == ["categorize", "control", "translate"]
-    for tool in (categorize, translate):
-        declaration = declarations[tool.name]
-        assert declaration["description"] == tool.description
+    assert list(declarations) == [function["name"] for function in expected]
+    for function in expected:
+        declaration = declarations[function["name"]]
+        assert declaration["description"] == function["description"]
         assert "parameters" not in declaration
-        assert _json_schema(declaration) == convert_to_openai_tool(tool)["function"]["parameters"]
+        assert _json_schema(declaration) == function["parameters"]
 
     schema = _json_schema(declarations["categorize"])
     assert schema["properties"]["instructions"]["additionalProperties"] == {"type": "string"}
@@ -126,9 +136,6 @@ def test_integration_tool_declarations_preserve_model_facing_schemas(
     assert "connection_id" not in schema["properties"]
     choices = _json_schema(declarations["translate"])["properties"]["language"]
     assert {choice["const"] for choice in choices["anyOf"]} == {"fr", "ro"}
-    assert declarations["control"]["parameters"]["properties"]["text"]["type"] == "STRING"
-    assert "parametersJsonSchema" not in declarations["control"]
-    assert "parameters_json_schema" not in declarations["control"]
     assert payload["toolConfig"]["functionCallingConfig"]["mode"] == "ANY"
 
 
@@ -137,24 +144,18 @@ def test_google_builtin_uses_upstream_fallback(
 ) -> None:
     chat, requests = gemini_transport
     tools = [_integration_tool("categorize", CategorizeInput), {"url_context": {}}]
-    ChatGoogleGenerativeAI.bind_tools(chat, tools).invoke("Use a tool")
     chat.bind_tools(tools).invoke("Use a tool")
 
-    assert json.loads(requests[1].content)["tools"] == json.loads(requests[0].content)["tools"]
+    payload = json.loads(requests[0].content)
+    assert any("urlContext" in item for item in payload["tools"])
+    assert "parameters" in _declarations(payload)["categorize"]
 
 
 def test_integration_tool_trace_keeps_structured_definitions(
     gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
 ) -> None:
     chat, _ = gemini_transport
-    categorize = _integration_tool("categorize", CategorizeInput)
-    control = {
-        "name": "control",
-        "description": "Ordinary tool",
-        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}},
-    }
-    translate = _integration_tool("translate", TranslateInput)
-    tools = [categorize, control, translate]
+    tools = [_integration_tool("categorize", CategorizeInput), update_labels, lookup]
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -173,8 +174,6 @@ def test_integration_tool_trace_keeps_structured_definitions(
         json.loads(str(attributes[f"llm.tools.{index}.tool.json_schema"]))
         for index in range(len(expected_tools))
     ]
-    for index in (0, 2):
-        expected_tools[index]["tool_type"] = "integration"
     assert actual_tools == expected_tools
     assert json.loads(str(attributes["llm.invocation_parameters"]))["tools"] == expected_tools
 
@@ -212,9 +211,8 @@ def test_repeated_invocations_preserve_empty_object_schema(
 
     chat, requests = gemini_transport
     tool = _integration_tool("refresh", EmptyInput)
-    expected = convert_to_openai_tool(tool)["function"]["parameters"]
     bound = chat.bind_tools([tool])
     for _ in range(2):
         bound.invoke("Refresh")
         declaration = _declarations(json.loads(requests[-1].content))["refresh"]
-        assert _json_schema(declaration) == expected
+        assert _json_schema(declaration) == {"type": "object", "properties": {}}

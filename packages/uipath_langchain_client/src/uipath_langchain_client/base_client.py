@@ -27,7 +27,15 @@ import builtins
 import logging
 import uuid
 from abc import ABC
-from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Container,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from functools import cached_property
 from typing import Any, ClassVar, Literal, Self
 
@@ -503,26 +511,50 @@ class UiPathBaseChatModel(UiPathBaseLLMClient, BaseChatModel):
                 return name
         return None
 
+    def _model_kwargs_request_keys(self) -> Container[str] | None:
+        """The request keys the vendor SDK accepts from ``model_kwargs``.
+
+        ``None`` (the default) forwards every non-field ``model_settings`` key. A
+        client whose SDK raises ``TypeError`` on an unknown keyword argument
+        returns the keys it accepts, so that a setting saved for another vendor's
+        model (e.g. Anthropic's ``output_config`` on an OpenAI model) is dropped
+        instead of failing every call before any request is sent.
+        """
+        return None
+
     def _apply_model_settings(self) -> None:
         """Apply each ``model_settings`` key onto the model.
 
         Keys naming a field (by name or alias) are coerced against the field's
         type and set, the rest are routed to ``model_kwargs``; keys in
-        ``disabled_params`` are skipped.
+        ``disabled_params`` are skipped, and so are keys the vendor SDK would
+        reject (see ``_model_kwargs_request_keys``).
         """
         if not self.model_settings:
             return
         fields = type(self).model_fields
         disabled = self.disabled_params or {}
+        request_keys = self._model_kwargs_request_keys()
         extra: dict[str, Any] = {}
+        rejected: list[str] = []
         for key, value in self.model_settings.items():
             if key in disabled:
                 continue
             field_name = self._resolve_settings_field(key)
             if field_name is not None:
                 self._assign_validated(field_name, value)
+            elif request_keys is not None and key not in request_keys:
+                rejected.append(key)
             else:
                 extra[key] = value
+        if rejected:
+            (self.logger or logging.getLogger(__name__)).warning(
+                "Dropping model settings %s for model %s: %s does not accept them "
+                "(settings saved for a model of another vendor?)",
+                rejected,
+                self.model_name,
+                type(self).__name__,
+            )
         if extra:
             if "model_kwargs" in fields:
                 self.model_kwargs = {**(self.model_kwargs or {}), **extra}

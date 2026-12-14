@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.3] - 2026-12-14
+
+### Fixed
+- Send Gemini valid function names for tools starting with a digit or hyphen and restore the original names in replies and streamed tool calls.
+
 ## [1.24.2] - 2026-12-14
 
 ### Fixed

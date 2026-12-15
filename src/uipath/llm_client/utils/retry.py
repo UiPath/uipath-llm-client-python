@@ -10,6 +10,11 @@ HTTP headers when present in error responses. If the header specifies a wait
 time, that value is used (capped at max_delay). Otherwise, exponential backoff
 with jitter is applied.
 
+Only requests with a buffered body are retried: no body, bytes, str, JSON,
+form data, or a body already read into memory. Streamed bodies (iterators,
+generators, file-like objects and multipart uploads) are sent once, because
+a replay can fail or send different content.
+
 Example:
     >>> from uipath.llm_client.utils.retry import RetryableHTTPTransport, RetryConfig
     >>>
@@ -36,6 +41,7 @@ from typing import Any, Callable, NotRequired
 
 from httpx import (
     AsyncHTTPTransport,
+    ByteStream,
     ConnectError,
     HTTPTransport,
     RemoteProtocolError,
@@ -219,29 +225,50 @@ def _build_retryer(
     exp_base = cfg.get("exp_base", _DEFAULT_EXP_BASE)
     jitter = cfg.get("jitter", _DEFAULT_JITTER)
 
-    before_sleep: Callable[..., Any] | None = None
+    log: Callable[[RetryCallState], None] | None = None
     if logger is not None:
-        before_sleep = before_sleep_log(logger, logging.WARNING)
+        log = before_sleep_log(logger, logging.WARNING)
 
-    retryer_class = AsyncRetrying if async_mode else Retrying
-    return retryer_class(
-        stop=stop_after_attempt(max_retries),
-        wait=wait_retry_after_with_fallback(
-            initial=initial_delay,
-            max=max_delay,
-            exp_base=exp_base,
-            jitter=jitter,
-        ),
-        # Retry on the configured exception types, and additionally on ANY
-        # error response carrying a Retry-After header — the server explicitly
-        # asked for a retry, regardless of status code (legacy-client parity).
-        retry=retry_any(
-            retry_if_exception_type(retry_on),
-            retry_if_exception(_server_requested_retry),
-        ),
-        reraise=True,
-        before_sleep=before_sleep,
+    def before_sleep(retry_state: RetryCallState) -> None:
+        if (response := _discarded_response(retry_state)) is not None:
+            response.close()
+        if log is not None:
+            log(retry_state)
+
+    async def async_before_sleep(retry_state: RetryCallState) -> None:
+        if (response := _discarded_response(retry_state)) is not None:
+            await response.aclose()
+        if log is not None:
+            log(retry_state)
+
+    stop = stop_after_attempt(max_retries)
+    wait = wait_retry_after_with_fallback(
+        initial=initial_delay,
+        max=max_delay,
+        exp_base=exp_base,
+        jitter=jitter,
     )
+    # Retry on the configured exception types, and additionally on ANY
+    # error response carrying a Retry-After header — the server explicitly
+    # asked for a retry, regardless of status code (legacy-client parity).
+    retry = retry_any(
+        retry_if_exception_type(retry_on),
+        retry_if_exception(_server_requested_retry),
+    )
+    if async_mode:
+        return AsyncRetrying(
+            stop=stop, wait=wait, retry=retry, before_sleep=async_before_sleep, reraise=True
+        )
+    return Retrying(stop=stop, wait=wait, retry=retry, before_sleep=before_sleep, reraise=True)
+
+
+def _discarded_response(retry_state: RetryCallState) -> Response | None:
+    exception = retry_state.outcome.exception() if retry_state.outcome else None
+    return exception.response if isinstance(exception, UiPathAPIError) else None
+
+
+def _has_replayable_body(request: Request) -> bool:
+    return isinstance(request.stream, ByteStream)
 
 
 def _server_requested_retry(exception: BaseException) -> bool:
@@ -296,7 +323,7 @@ class RetryableHTTPTransport(HTTPTransport):
             The httpx Response. Returns error responses after retries are exhausted
             instead of raising exceptions.
         """
-        if self.retryer is None:
+        if self.retryer is None or not _has_replayable_body(request):
             return super().handle_request(request)
 
         parent_handle = super().handle_request
@@ -360,7 +387,7 @@ class RetryableAsyncHTTPTransport(AsyncHTTPTransport):
             The httpx Response. Returns error responses after retries are exhausted
             instead of raising exceptions.
         """
-        if self.retryer is None:
+        if self.retryer is None or not _has_replayable_body(request):
             return await super().handle_async_request(request)
 
         parent_handle = super().handle_async_request

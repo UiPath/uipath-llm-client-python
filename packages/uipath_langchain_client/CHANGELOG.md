@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.4] - 2026-12-15
+
+### Fixed
+- `UiPathChat` keeps `cache_control` on Claude content blocks and tool results instead of dropping it, so callers on the normalized API can mark prompts for caching. Messages without markers, and non-Claude models, are sent as before.
+
 ## [1.24.3] - 2026-12-14
 
 ### Fixed

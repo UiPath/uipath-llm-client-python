@@ -73,6 +73,29 @@ _DictOrPydanticClass = Union[dict[str, Any], type[BaseModel], type]
 _DictOrPydantic = Union[dict[str, Any], BaseModel]
 
 
+def _cache_control(message: BaseMessage) -> dict[str, Any] | None:
+    if isinstance(message.content, str):
+        return None
+    for block in reversed(message.content):
+        if isinstance(block, dict) and block.get("cache_control"):
+            return cast(dict[str, Any], block["cache_control"])
+    return None
+
+
+def _content_with_cache_control(message: BaseMessage) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    for block in message.content:
+        single = message.model_copy(update={"content": [block]})
+        converted = cast(
+            list[dict[str, Any]],
+            convert_to_openai_messages(single, text_format="block")["content"],
+        )
+        if isinstance(block, dict) and block.get("cache_control") and converted:
+            converted[-1]["cache_control"] = block["cache_control"]
+        content.extend(converted)
+    return content
+
+
 def _oai_structured_outputs_parser(ai_msg: AIMessage, schema: type[BaseModel]) -> BaseModel:
     if not ai_msg.content:
         raise ValueError("Expected non-empty content from model.")
@@ -422,7 +445,11 @@ class UiPathChat(UiPathBaseChatModel):
     ) -> dict[str, Any]:
         """Convert LangChain messages to normalized API request format."""
         converted_messages = convert_to_openai_messages(messages)
+        is_anthropic = bool(self.model_name and is_anthropic_model_name(self.model_name))
         for message, converted_message in zip(messages, converted_messages):
+            cache_control = _cache_control(message) if is_anthropic else None
+            if cache_control is not None and converted_message["role"] != "tool":
+                converted_message["content"] = _content_with_cache_control(message)
             if isinstance(message, AIMessage):
                 if isinstance(converted_message["content"], list):
                     converted_message["content"] = [
@@ -460,6 +487,8 @@ class UiPathChat(UiPathBaseChatModel):
                     "result": converted_message["content"],
                     "call_id": converted_message.pop("tool_call_id"),
                 }
+                if cache_control is not None:
+                    converted_message["content"]["cache_control"] = cache_control
 
         request_body = {
             "messages": converted_messages,

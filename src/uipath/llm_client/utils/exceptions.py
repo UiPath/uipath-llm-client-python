@@ -204,11 +204,31 @@ class UiPathAPIError(UiPathError, HTTPStatusError):
 
         return None
 
+    @staticmethod
+    def _gateway_message(body: str | dict | None) -> str | None:
+        """Return the gateway Message field when the body carries one.
+
+        Only the exact ``Message`` key is read. Provider bodies use other
+        shapes, and those stay out of ``str()`` because a traceback prints it.
+        """
+        if not isinstance(body, dict):
+            return None
+        message = body.get("Message")
+        if not isinstance(message, str):
+            return None
+        stripped = message.strip()
+        return stripped or None
+
     def __str__(self) -> str:
-        # ``self.body`` is deliberately absent. The traceback module renders the
-        # final exception line with str(), so anything here is copied verbatim
-        # into every printed stacktrace -- potentially including PII
-        return f"{self.__class__.__name__}: {self.message} (Status Code: {self.status_code})"
+        # The rest of ``self.body`` stays out. The traceback module renders the
+        # final exception line with str(), so a provider body would be copied
+        # into every printed stacktrace and may include PII (PC-5002).
+        # The gateway's own Message field is a product string, so it is included.
+        text = f"{self.__class__.__name__}: {self.message} (Status Code: {self.status_code})"
+        gateway_message = self._gateway_message(self.body)
+        if gateway_message is None:
+            return text
+        return f"{text}: {gateway_message}"
 
     def __repr__(self) -> str:
         return (

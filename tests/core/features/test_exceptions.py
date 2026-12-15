@@ -152,6 +152,41 @@ class TestExceptionDetails:
 
         assert exc.body == body
 
+    def test_str_includes_gateway_message(self):
+        """The gateway Message is the text a caller can act on. Other fields stay out."""
+        message = (
+            "Model 'gpt-6-sol' is not available as a UiPath-hosted model "
+            "for this organization. To use it, connect your own model (BYOM)."
+        )
+        body = {
+            "StatusCode": 403,
+            "StatusDescription": "403",
+            "Message": f"  {message}  ",
+            "Description": "",
+            "TraceId": None,
+            "ErrorCode": "4020",
+        }
+        resp = self._make_response(403, "Forbidden", body_json=body)
+        exc = UiPathAPIError.from_response(resp)
+
+        assert str(exc) == f"UiPathPermissionDeniedError: Forbidden (Status Code: 403): {message}"
+        assert "4020" not in str(exc)
+        assert exc.body == body
+
+    @pytest.mark.parametrize(
+        "message",
+        ["", "   ", 4020, None, {"text": "nope"}],
+        ids=["empty", "blank", "non-string", "null", "object"],
+    )
+    def test_str_skips_a_gateway_message_that_is_not_text(self, message):
+        resp = self._make_response(
+            403, "Forbidden", body_json={"Message": message, "ErrorCode": "4020"}
+        )
+        exc = UiPathAPIError.from_response(resp)
+
+        assert str(exc) == "UiPathPermissionDeniedError: Forbidden (Status Code: 403)"
+        assert "4020" not in str(exc)
+
     def test_repr_format(self):
         resp = self._make_response(404, "Not Found", body_json={"error": "missing"})
         exc = UiPathAPIError.from_response(resp)

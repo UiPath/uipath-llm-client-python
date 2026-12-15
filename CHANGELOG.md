@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.24.2] - 2026-12-15
+
+### Fixed
+- `UiPathAPIError.__str__` includes the gateway `Message` when the response body is a JSON object and that field is a non-empty string. A 403 whose reason phrase is only `Forbidden` now shows the gateway text, such as the model not being available as a UiPath-hosted model. Every other body field stays out of `str()`, including provider `error.message` text, because tracebacks print `str()` and that text can carry sensitive content (PC-5002). `body` and `__repr__` are unchanged.
+
 ## [1.24.1] - 2026-12-09
 
 ### Fixed

@@ -164,11 +164,13 @@ def test_single_google_builtin_uses_upstream_fallback(
     assert json.loads(requests[0].content)["tools"] == [{"urlContext": {}}]
 
 
+@pytest.mark.parametrize("name", ["categorize", "2nd_Salesforce_Lookup"])
 def test_integration_tool_trace_keeps_structured_definitions(
+    name: str,
     gemini_transport: tuple[UiPathChatGoogleGenerativeAI, list[httpx.Request]],
 ) -> None:
     chat, _ = gemini_transport
-    tools = [_integration_tool("categorize", CategorizeInput), update_labels, lookup]
+    tools = [_integration_tool(name, CategorizeInput), update_labels, lookup]
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()

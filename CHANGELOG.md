@@ -5,7 +5,7 @@ All notable changes to `uipath_llm_client` (core package) will be documented in 
 ## [1.24.2] - 2026-12-15
 
 ### Fixed
-- `UiPathAPIError.__str__` includes the gateway `Message` when the response body is a JSON object and that field is a non-empty string. A 403 whose reason phrase is only `Forbidden` now shows the gateway text, such as the model not being available as a UiPath-hosted model. Every other body field stays out of `str()`, including provider `error.message` text, because tracebacks print `str()` and that text can carry sensitive content (PC-5002). `body` and `__repr__` are unchanged.
+- `UiPathAPIError.__str__` includes the gateway `Message` when the response body is a JSON object and that field is a non-empty string. A 403 whose reason phrase is only `Forbidden` now shows the gateway text, such as the model not being available as a UiPath-hosted model. Every other body field stays out of `str()`, including provider `error.message` text, because tracebacks print `str()` and that text can carry sensitive content. `body` and `__repr__` are unchanged.
 
 ## [1.24.1] - 2026-12-09
 
@@ -96,7 +96,7 @@ All notable changes to `uipath_llm_client` (core package) will be documented in 
 ## [1.18.5] - 2026-09-07
 
 ### Fixed
-- `UiPathAPIError.__str__` no longer includes the response body. The `traceback` module renders the final exception line with `str()`, so a relayed provider error body was copied verbatim into every printed stacktrace — including the one shipped as `AgentRun.Failed.ErrorTraceback` — regardless of what the consuming runtime chose to put in its own customer-facing error. The body is content of unknown sensitivity and may carry PII, so it now stays on the `body` attribute (unchanged, for callers that classify on it) and out of the serialized form. `__repr__` is unchanged. (PC-5002)
+- `UiPathAPIError.__str__` no longer includes the response body. The `traceback` module renders the final exception line with `str()`, so a relayed provider error body was copied verbatim into every printed stacktrace — including the one shipped as `AgentRun.Failed.ErrorTraceback` — regardless of what the consuming runtime chose to put in its own customer-facing error. The body is content of unknown sensitivity and may carry PII, so it now stays on the `body` attribute (unchanged, for callers that classify on it) and out of the serialized form. `__repr__` is unchanged.
 
 ## [1.18.0] - 2026-08-13
 

@@ -222,7 +222,7 @@ class UiPathAPIError(UiPathError, HTTPStatusError):
     def __str__(self) -> str:
         # The rest of ``self.body`` stays out. The traceback module renders the
         # final exception line with str(), so a provider body would be copied
-        # into every printed stacktrace and may include PII (PC-5002).
+        # into every printed stacktrace and may include PII.
         # The gateway's own Message field is a product string, so it is included.
         text = f"{self.__class__.__name__}: {self.message} (Status Code: {self.status_code})"
         gateway_message = self._gateway_message(self.body)

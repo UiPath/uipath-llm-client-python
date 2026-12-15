@@ -133,7 +133,7 @@ class TestExceptionDetails:
         ids=["json-body", "text-body"],
     )
     def test_str_omits_the_response_body(self, body_json, body_text):
-        """The body may relay provider content of unknown sensitivity (PC-5002).
+        """The body may relay provider content of unknown sensitivity.
 
         str() is what the traceback module prints as the final exception line, so
         anything here reaches every serialized stacktrace.

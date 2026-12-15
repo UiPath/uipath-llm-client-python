@@ -34,6 +34,7 @@ from httpx import (
     Client,
     Headers,
     Limits,
+    Proxy,
     Request,
     Response,
 )
@@ -98,7 +99,67 @@ def _capture_dollar_cost(request: Request, response: Response, stream: bool) -> 
         set_captured_dollar_cost(extract_associated_dollar_cost(response))
 
 
-class UiPathHttpxClient(Client):
+class _RetryTransportMixin:
+    """Use UiPath's retry transport wherever httpx would build its default one.
+
+    httpx builds the main transport via ``_init_transport`` and one transport per
+    proxy route (``proxy=`` or ``HTTP(S)_PROXY``/``ALL_PROXY`` env vars) via
+    ``_init_proxy_transport``. A caller-provided ``transport`` is returned as-is.
+    """
+
+    _retry_transport_class: type[RetryableHTTPTransport | RetryableAsyncHTTPTransport]
+    _retry_transport_kwargs: dict[str, Any]
+
+    def _set_retry_options(
+        self,
+        max_retries: int | None,
+        retry_config: RetryConfig | None,
+        logger: logging.Logger | None,
+    ) -> None:
+        # Must run before httpx's __init__, which calls the hooks below.
+        self._retry_transport_kwargs = {
+            "max_retries": max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
+            "retry_config": retry_config,
+            "logger": logger,
+        }
+
+    def _init_transport(
+        self,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+        transport: Any = None,
+    ) -> Any:
+        if transport is not None:
+            return transport
+        return self._init_proxy_transport(None, verify, cert, trust_env, http1, http2, limits)
+
+    def _init_proxy_transport(
+        self,
+        proxy: Proxy | None,
+        verify: ssl.SSLContext | str | bool = True,
+        cert: CertTypes | None = None,
+        trust_env: bool = True,
+        http1: bool = True,
+        http2: bool = False,
+        limits: Limits = DEFAULT_LIMITS,
+    ) -> Any:
+        return self._retry_transport_class(
+            **self._retry_transport_kwargs,
+            verify=verify,
+            cert=cert,
+            trust_env=trust_env,
+            http1=http1,
+            http2=http2,
+            limits=limits,
+            proxy=proxy,
+        )
+
+
+class UiPathHttpxClient(_RetryTransportMixin, Client):
     """Synchronous HTTP client configured for UiPath LLM services.
 
     Extends httpx.Client with:
@@ -115,6 +176,7 @@ class UiPathHttpxClient(Client):
 
     _streaming_header: str = "X-UiPath-Streaming-Enabled"
     _default_headers: dict[str, str] = UIPATH_DEFAULT_REQUEST_HEADERS
+    _retry_transport_class = RetryableHTTPTransport
 
     def __init__(
         self,
@@ -226,20 +288,7 @@ class UiPathHttpxClient(Client):
         if follow_redirects is _UNSET:
             follow_redirects = ssl_defaults.get("follow_redirects", True)
 
-        # Setup retry transport if not provided. httpx applies verify/cert/limits etc.
-        # only to transports it builds itself, so they must be passed here too.
-        if transport is None:
-            transport = RetryableHTTPTransport(
-                max_retries=max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
-                retry_config=retry_config,
-                logger=logger,
-                verify=verify,
-                cert=cert,
-                trust_env=trust_env,
-                http1=http1,
-                http2=http2,
-                limits=limits,
-            )
+        self._set_retry_options(max_retries, retry_config, logger)
 
         # Setup logging hooks
         logging_config = LoggingConfig(
@@ -306,7 +355,7 @@ class UiPathHttpxClient(Client):
         return patch_raise_for_status(response)
 
 
-class UiPathHttpxAsyncClient(AsyncClient):
+class UiPathHttpxAsyncClient(_RetryTransportMixin, AsyncClient):
     """Asynchronous HTTP client configured for UiPath LLM services.
 
     Extends httpx.AsyncClient with:
@@ -323,6 +372,7 @@ class UiPathHttpxAsyncClient(AsyncClient):
 
     _streaming_header: str = "X-UiPath-Streaming-Enabled"
     _default_headers: dict[str, str] = UIPATH_DEFAULT_REQUEST_HEADERS
+    _retry_transport_class = RetryableAsyncHTTPTransport
 
     def __init__(
         self,
@@ -396,20 +446,7 @@ class UiPathHttpxAsyncClient(AsyncClient):
         if follow_redirects is _UNSET:
             follow_redirects = ssl_defaults.get("follow_redirects", True)
 
-        # Setup retry transport if not provided. httpx applies verify/cert/limits etc.
-        # only to transports it builds itself, so they must be passed here too.
-        if transport is None:
-            transport = RetryableAsyncHTTPTransport(
-                max_retries=max_retries if max_retries is not None else _DEFAULT_MAX_RETRIES,
-                retry_config=retry_config,
-                logger=logger,
-                verify=verify,
-                cert=cert,
-                trust_env=trust_env,
-                http1=http1,
-                http2=http2,
-                limits=limits,
-            )
+        self._set_retry_options(max_retries, retry_config, logger)
 
         # Setup logging hooks
         logging_config = LoggingConfig(

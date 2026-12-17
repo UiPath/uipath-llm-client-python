@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import time
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -473,8 +474,16 @@ def _platform_job_token(**kwargs):
     return patch.object(platform_common, "get_access_token", create=True, **kwargs)
 
 
+@contextmanager
 def _platform_job_token_async(**kwargs):
-    return patch.object(platform_common, "get_access_token_async", create=True, **kwargs)
+    """Stands in for get_access_token_async, next to the get_access_token it ships with."""
+    with (
+        patch.object(platform_common, "get_access_token", create=True),
+        patch.object(
+            platform_common, "get_access_token_async", create=True, **kwargs
+        ) as get_access_token_async,
+    ):
+        yield get_access_token_async
 
 
 class TestPlatformAuthRefresh:
@@ -491,7 +500,10 @@ class TestPlatformAuthRefresh:
 
     @pytest.fixture(autouse=True)
     def platform_without_job_token(self):
-        with _platform_job_token(new=None), _platform_job_token_async(new=None):
+        with (
+            _platform_job_token(new=None),
+            patch.object(platform_common, "get_access_token_async", create=True, new=None),
+        ):
             yield
 
     async def test_job_client_caches_renewed_token_after_401(
@@ -737,7 +749,40 @@ class TestPlatformAuthJobToken:
             flow = auth.auth_flow(Request("GET", "https://example.com"))
             assert next(flow).headers["Authorization"] == "Bearer test-access-token"
 
-        assert "Could not get the job's current access token (TimeoutError" in caplog.text
+        assert caplog.records == []
+
+    def test_a_failed_call_after_an_answer_sends_that_answer(self, job_env):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token(side_effect=["host-1", RuntimeError("paused")]):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                client.get("https://example.com")
+                client.get("https://example.com")
+
+        assert sent == ["Bearer host-1", "Bearer host-1"]
+
+    def test_401_while_the_host_fails_is_returned_without_the_starting_token(self, job_env):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200 if len(sent) == 1 else 401)
+
+        with _platform_job_token(
+            side_effect=["host-1", RuntimeError("paused"), RuntimeError("paused")]
+        ):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                client.get("https://example.com")
+                assert client.get("https://example.com").status_code == 401
+
+        assert sent == ["Bearer host-1", "Bearer host-1"]
+        assert auth.get_access_token() == "host-1"
 
     def test_401_when_asking_again_fails_is_returned(self, job_env):
         sent = []
@@ -831,7 +876,44 @@ class TestPlatformAuthJobToken:
                 await client.get("https://example.com")
 
         assert sent == ["Bearer test-access-token"]
-        assert "Could not get the job's current access token (TimeoutError" in caplog.text
+        assert caplog.records == []
+
+    async def test_async_failed_call_after_an_answer_sends_that_answer(self, job_env):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token_async(
+            new=AsyncMock(side_effect=["host-1", RuntimeError("paused")])
+        ):
+            auth = PlatformSettings().build_auth_pipeline()
+            async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
+                await client.get("https://example.com")
+                await client.get("https://example.com")
+
+        assert sent == ["Bearer host-1", "Bearer host-1"]
+
+    async def test_async_401_while_the_host_fails_is_returned_without_the_starting_token(
+        self, job_env
+    ):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200 if len(sent) == 1 else 401)
+
+        with _platform_job_token_async(
+            new=AsyncMock(side_effect=["host-1", RuntimeError("paused"), RuntimeError("paused")])
+        ):
+            auth = PlatformSettings().build_auth_pipeline()
+            async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
+                await client.get("https://example.com")
+                assert (await client.get("https://example.com")).status_code == 401
+
+        assert sent == ["Bearer host-1", "Bearer host-1"]
+        assert auth.get_access_token() == "host-1"
 
     def test_pinned_tokens_and_other_jobs_tokens_stay_as_they_are(self, job_env):
         with _platform_job_token(return_value="host-1") as get_access_token:

@@ -9,6 +9,7 @@ from uipath.platform.constants import ENV_JOB_KEY, ENV_UIPATH_ACCESS_TOKEN
 from uipath.platform.identity import IdentityService
 
 from uipath.llm_client.settings.platform.job_token import (
+    can_report_job_token,
     current_job_token,
     current_job_token_async,
 )
@@ -89,30 +90,35 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
     def _current_job_token(self) -> str | None:
         if self._environment_token_job_key is None:
             return None
-        return current_job_token(self._environment_token_job_key)
+        return self._keep(current_job_token(self._environment_token_job_key))
 
     async def _current_job_token_async(self) -> str | None:
         if self._environment_token_job_key is None:
             return None
-        return await current_job_token_async(self._environment_token_job_key)
+        return self._keep(await current_job_token_async(self._environment_token_job_key))
+
+    def _keep(self, job_token: str | None) -> str | None:
+        if job_token:
+            self.access_token = job_token
+        return job_token
+
+    def _reports_job_token(self) -> bool:
+        job_key = self._environment_token_job_key
+        return job_key is not None and can_report_job_token(job_key)
 
     def _replacement_token(self, rejected_token: str | None) -> str | None:
         if self._environment_token_job_key is not None:
             return self._rotate_job_token(rejected_token)
         return self.get_access_token(refresh=True)
 
-    def _retry_token(self, job_token: str | None, rejected_token: str | None) -> str | None:
-        current = self._current_job_token()
-        if current or job_token:
-            return current
+    def _retry_token(self, rejected_token: str | None) -> str | None:
+        if self._reports_job_token():
+            return self._current_job_token()
         return self._replacement_token(rejected_token)
 
-    async def _retry_token_async(
-        self, job_token: str | None, rejected_token: str | None
-    ) -> str | None:
-        current = await self._current_job_token_async()
-        if current or job_token:
-            return current
+    async def _retry_token_async(self, rejected_token: str | None) -> str | None:
+        if self._reports_job_token():
+            return await self._current_job_token_async()
         return self._replacement_token(rejected_token)
 
     @staticmethod
@@ -126,24 +132,22 @@ class PlatformAuth(Auth, metaclass=SingletonMeta):
         On 401, retry once with a different job token, a replacement job token or a
         token obtained through OAuth refresh. Otherwise return the original response.
         """
-        job_token = self._current_job_token()
-        token = job_token or self.get_access_token()
+        token = self._current_job_token() or self.get_access_token()
         self._authorize(request, token)
         response = yield request
         if response.status_code == 401:
-            retry_token = self._retry_token(job_token, token)
+            retry_token = self._retry_token(token)
             if retry_token and retry_token != token:
                 self._authorize(request, retry_token)
                 yield request
 
     async def async_auth_flow(self, request: Request) -> AsyncGenerator[Request, Response]:
         """``auth_flow`` for async clients, which get the job's token without blocking the loop."""
-        job_token = await self._current_job_token_async()
-        token = job_token or self.get_access_token()
+        token = await self._current_job_token_async() or self.get_access_token()
         self._authorize(request, token)
         response = yield request
         if response.status_code == 401:
-            retry_token = await self._retry_token_async(job_token, token)
+            retry_token = await self._retry_token_async(token)
             if retry_token and retry_token != token:
                 self._authorize(request, retry_token)
                 yield request

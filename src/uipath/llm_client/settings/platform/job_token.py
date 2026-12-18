@@ -14,9 +14,10 @@ def current_job_token(job_key: str) -> str | None:
     if get_access_token is None:
         return None
     try:
-        return get_access_token()
+        token = get_access_token()
     except Exception:
         return None
+    return token if _runs(job_key) else None
 
 
 def can_report_job_token(job_key: str) -> bool:
@@ -30,13 +31,19 @@ async def current_job_token_async(job_key: str) -> str | None:
     if get_access_token_async is None:
         return None
     try:
-        return await get_access_token_async()
+        token = await get_access_token_async()
     except Exception:
         return None
+    return token if _runs(job_key) else None
 
 
 def _platform_call(name: str, job_key: str) -> Callable[..., Any] | None:
     # uipath-platform 0.3.47 adds get_access_token; with an older one the job keeps its starting token.
-    if os.getenv(ENV_JOB_KEY) != job_key:
+    if not _runs(job_key):
         return None
     return getattr(platform_common, name, None)
+
+
+def _runs(job_key: str) -> bool:
+    # Checked again after a call: the process can start another job while one is out.
+    return os.getenv(ENV_JOB_KEY) == job_key

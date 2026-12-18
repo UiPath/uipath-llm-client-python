@@ -122,7 +122,8 @@ class PlatformBaseSettings(UiPathBaseSettings):
         return None
 
     def _job_replaces_token(self, access_token: str) -> bool:
-        job_key = _validating_job_key.get()
+        # A later validation of this instance runs without __init__'s mark.
+        job_key = _validating_job_key.get() or self._environment_token_job_key
         if (
             job_key is None
             or self.refresh_token is not None

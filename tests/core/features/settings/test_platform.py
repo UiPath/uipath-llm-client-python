@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient, Client, MockTransport, Request, Response
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 from uipath.platform import common as platform_common
 
 from uipath.llm_client.httpx_client import UiPathHttpxAsyncClient
@@ -915,18 +915,74 @@ class TestPlatformAuthJobToken:
         assert sent == ["Bearer host-1", "Bearer host-1"]
         assert auth.get_access_token() == "host-1"
 
-    def test_pinned_tokens_and_other_jobs_tokens_stay_as_they_are(self, job_env):
+    def test_pinned_tokens_and_other_jobs_tokens_stay_as_they_are(self, job_env, monkeypatch):
         with _platform_job_token(return_value="host-1") as get_access_token:
             pinned = PlatformSettings(
                 access_token=SecretStr(job_env["UIPATH_ACCESS_TOKEN"])
             ).build_auth_pipeline()
             first_job = PlatformSettings().build_auth_pipeline()
-            os.environ["UIPATH_JOB_KEY"] = "job-2"
+            monkeypatch.setenv("UIPATH_JOB_KEY", "job-2")
             for auth in (pinned, first_job):
                 flow = auth.auth_flow(Request("GET", "https://example.com"))
                 assert next(flow).headers["Authorization"] == "Bearer test-access-token"
 
         get_access_token.assert_not_called()
+
+
+class TestPlatformAuthJobSwitch:
+    """An answer that arrives after the process started another job is dropped."""
+
+    @pytest.fixture(autouse=True)
+    def clear_auth_singleton(self):
+        from uipath.llm_client.settings.utils import SingletonMeta
+
+        SingletonMeta._instances.clear()
+        yield
+        SingletonMeta._instances.clear()
+
+    @pytest.fixture
+    def job_env(self, platform_env_vars):
+        env = {**platform_env_vars, "UIPATH_JOB_KEY": "job-1"}
+        with patch.dict(os.environ, env, clear=True):
+            yield env
+
+    def test_a_sync_request_sends_the_token_it_held(self, job_env, monkeypatch):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        def switch_jobs() -> str:
+            monkeypatch.setenv("UIPATH_JOB_KEY", "job-2")
+            return "job-2-token"
+
+        with _platform_job_token(side_effect=switch_jobs):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                client.get("https://example.com")
+
+        assert sent == ["Bearer test-access-token"]
+        assert auth.get_access_token() == "test-access-token"
+
+    async def test_an_async_request_sends_the_token_it_held(self, job_env, monkeypatch):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        async def switch_jobs() -> str:
+            monkeypatch.setenv("UIPATH_JOB_KEY", "job-2")
+            return "job-2-token"
+
+        with _platform_job_token_async(new=switch_jobs):
+            auth = PlatformSettings().build_auth_pipeline()
+            async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
+                await client.get("https://example.com")
+
+        assert sent == ["Bearer test-access-token"]
+        assert auth.get_access_token() == "test-access-token"
 
 
 class TestPlatformSettingsJobToken:
@@ -948,6 +1004,17 @@ class TestPlatformSettingsJobToken:
 
         assert settings._environment_token_job_key == "job-1"
         get_access_token.assert_not_called()
+
+    def test_passes_again_when_pydantic_validates_it_again(self, expired_job_env):
+        class Outer(BaseModel):
+            settings: PlatformSettings
+
+        with _platform_job_token():
+            settings = PlatformSettings()
+
+            assert PlatformSettings.model_validate(settings) is settings
+            assert Outer(settings=settings).settings is settings
+            assert PlatformSettings.model_validate({})._environment_token_job_key == "job-1"
 
     def test_fails_on_a_uipath_platform_that_cannot_tell(self, expired_job_env):
         with _platform_job_token(new=None):

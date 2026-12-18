@@ -470,25 +470,20 @@ def _jwt(exp: float) -> str:
 
 
 def _platform_job_token(**kwargs):
-    """Stands in for uipath-platform's get_access_token, which 0.3.47 adds."""
-    return patch.object(platform_common, "get_access_token", create=True, **kwargs)
+    """Stands in for uipath-platform's get_host_access_token, which 0.3.47 adds."""
+    return patch.object(platform_common, "get_host_access_token", create=True, **kwargs)
 
 
 @contextmanager
 def _platform_job_token_async(**kwargs):
-    """Stands in for get_access_token_async, next to the get_access_token it ships with."""
+    """Stands in for get_host_access_token_async, next to the get_host_access_token it ships with."""
     with (
-        patch.object(platform_common, "get_access_token", create=True),
+        patch.object(platform_common, "get_host_access_token", create=True),
         patch.object(
-            platform_common, "get_access_token_async", create=True, **kwargs
-        ) as get_access_token_async,
+            platform_common, "get_host_access_token_async", create=True, **kwargs
+        ) as get_host_access_token_async,
     ):
-        yield get_access_token_async
-
-
-def _environment_fallback() -> str:
-    """What uipath-platform's get_access_token answers in a job without a host."""
-    return os.environ.get("UNATTENDED_USER_ACCESS_TOKEN") or os.environ["UIPATH_ACCESS_TOKEN"]
+        yield get_host_access_token_async
 
 
 class TestPlatformAuthRefresh:
@@ -507,7 +502,7 @@ class TestPlatformAuthRefresh:
     def platform_without_job_token(self):
         with (
             _platform_job_token(new=None),
-            patch.object(platform_common, "get_access_token_async", create=True, new=None),
+            patch.object(platform_common, "get_host_access_token_async", create=True, new=None),
         ):
             yield
 
@@ -719,7 +714,7 @@ class TestPlatformAuthJobToken:
 
         with (
             _platform_job_token_async(new=AsyncMock(side_effect=["host-1", "host-2"])),
-            _platform_job_token() as get_access_token,
+            _platform_job_token() as get_host_access_token,
         ):
             auth = PlatformSettings().build_auth_pipeline()
             async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
@@ -727,7 +722,7 @@ class TestPlatformAuthJobToken:
                 await client.get("https://example.com")
 
         assert sent == ["Bearer host-1", "Bearer host-2"]
-        get_access_token.assert_not_called()
+        get_host_access_token.assert_not_called()
 
     def test_401_retries_once_with_a_different_job_token(self, job_env):
         def handle_request(request: Request) -> Response:
@@ -739,14 +734,14 @@ class TestPlatformAuthJobToken:
                 assert client.get("https://example.com").status_code == 200
 
     def test_401_without_a_different_job_token_is_returned(self, job_env):
-        with _platform_job_token(return_value="host-1") as get_access_token:
+        with _platform_job_token(return_value="host-1") as get_host_access_token:
             auth = PlatformSettings().build_auth_pipeline()
             flow = auth.auth_flow(Request("GET", "https://example.com"))
             assert next(flow).headers["Authorization"] == "Bearer host-1"
             with pytest.raises(StopIteration):
                 flow.send(Response(401))
 
-        assert get_access_token.call_count == 2
+        assert get_host_access_token.call_count == 2
 
     def test_a_failed_call_sends_the_token_the_client_holds(self, job_env, caplog):
         with _platform_job_token(side_effect=TimeoutError("no answer")):
@@ -809,12 +804,12 @@ class TestPlatformAuthJobToken:
 
         with _platform_job_token(
             side_effect=[TimeoutError("no answer"), "host-2"]
-        ) as get_access_token:
+        ) as get_host_access_token:
             auth = PlatformSettings().build_auth_pipeline()
             with Client(transport=MockTransport(handle_request), auth=auth) as client:
                 assert client.get("https://example.com").status_code == 200
 
-        assert get_access_token.call_count == 2
+        assert get_host_access_token.call_count == 2
 
     async def test_async_401_retries_once_with_a_different_job_token(self, job_env):
         def handle_request(request: Request) -> Response:
@@ -861,12 +856,12 @@ class TestPlatformAuthJobToken:
 
         with _platform_job_token_async(
             new=AsyncMock(side_effect=[TimeoutError("no answer"), "host-2"])
-        ) as get_access_token_async:
+        ) as get_host_access_token_async:
             auth = PlatformSettings().build_auth_pipeline()
             async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
                 assert (await client.get("https://example.com")).status_code == 200
 
-        assert get_access_token_async.call_count == 2
+        assert get_host_access_token_async.call_count == 2
 
     async def test_async_failed_call_sends_the_token_the_client_holds(self, job_env, caplog):
         sent = []
@@ -928,7 +923,7 @@ class TestPlatformAuthJobToken:
             sent.append(request.headers["Authorization"])
             return Response(200)
 
-        with _platform_job_token(side_effect=_environment_fallback):
+        with _platform_job_token(return_value=None):
             auth = PlatformSettings().build_auth_pipeline()
             with Client(transport=MockTransport(handle_request), auth=auth) as client:
                 client.get("https://example.com")
@@ -943,12 +938,44 @@ class TestPlatformAuthJobToken:
             sent.append(request.headers["Authorization"])
             return Response(200)
 
-        with _platform_job_token_async(new=AsyncMock(side_effect=_environment_fallback)):
+        with _platform_job_token_async(new=AsyncMock(return_value=None)):
             auth = PlatformSettings().build_auth_pipeline()
             async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
                 await client.get("https://example.com")
 
         assert sent == ["Bearer test-access-token"]
+
+    def test_the_hosts_answer_is_sent_when_the_environment_holds_it_too(self, job_env, monkeypatch):
+        monkeypatch.setenv("UNATTENDED_USER_ACCESS_TOKEN", "unattended-token")
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token(return_value="unattended-token"):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                client.get("https://example.com")
+
+        assert sent == ["Bearer unattended-token"]
+
+    async def test_async_the_hosts_answer_is_sent_when_the_environment_holds_it_too(
+        self, job_env, monkeypatch
+    ):
+        monkeypatch.setenv("UNATTENDED_USER_ACCESS_TOKEN", "unattended-token")
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token_async(new=AsyncMock(return_value="unattended-token")):
+            auth = PlatformSettings().build_auth_pipeline()
+            async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
+                await client.get("https://example.com")
+
+        assert sent == ["Bearer unattended-token"]
 
     def test_without_a_host_a_401_takes_a_renewed_environment_token(self, job_env, monkeypatch):
         sent = []
@@ -959,7 +986,7 @@ class TestPlatformAuthJobToken:
                 200 if request.headers["Authorization"] == "Bearer renewed-token" else 401
             )
 
-        with _platform_job_token(side_effect=_environment_fallback):
+        with _platform_job_token(return_value=None):
             auth = PlatformSettings().build_auth_pipeline()
             monkeypatch.setenv("UIPATH_ACCESS_TOKEN", "renewed-token")
             with Client(transport=MockTransport(handle_request), auth=auth) as client:
@@ -968,7 +995,7 @@ class TestPlatformAuthJobToken:
         assert sent == ["Bearer test-access-token", "Bearer renewed-token"]
 
     def test_pinned_tokens_and_other_jobs_tokens_stay_as_they_are(self, job_env, monkeypatch):
-        with _platform_job_token(return_value="host-1") as get_access_token:
+        with _platform_job_token(return_value="host-1") as get_host_access_token:
             pinned = PlatformSettings(
                 access_token=SecretStr(job_env["UIPATH_ACCESS_TOKEN"])
             ).build_auth_pipeline()
@@ -978,7 +1005,7 @@ class TestPlatformAuthJobToken:
                 flow = auth.auth_flow(Request("GET", "https://example.com"))
                 assert next(flow).headers["Authorization"] == "Bearer test-access-token"
 
-        get_access_token.assert_not_called()
+        get_host_access_token.assert_not_called()
 
 
 class TestPlatformAuthJobSwitch:
@@ -1051,11 +1078,11 @@ class TestPlatformSettingsJobToken:
             yield env
 
     def test_passes_without_asking_the_host(self, expired_job_env):
-        with _platform_job_token() as get_access_token:
+        with _platform_job_token() as get_host_access_token:
             settings = PlatformSettings()
 
         assert settings._environment_token_job_key == "job-1"
-        get_access_token.assert_not_called()
+        get_host_access_token.assert_not_called()
 
     def test_passes_again_when_pydantic_validates_it_again(self, expired_job_env):
         class Outer(BaseModel):
@@ -1081,7 +1108,7 @@ class TestPlatformSettingsJobToken:
             sent.append(request.headers["Authorization"])
             return Response(401)
 
-        with _platform_job_token(side_effect=_environment_fallback):
+        with _platform_job_token(return_value=None):
             auth = PlatformSettings().build_auth_pipeline()
             with Client(transport=MockTransport(handle_request), auth=auth) as client:
                 assert client.get("https://example.com").status_code == 401
@@ -1094,11 +1121,11 @@ class TestPlatformSettingsJobToken:
                 PlatformSettings()
 
     def test_an_explicit_expired_token_fails(self, expired_job_env):
-        with _platform_job_token(return_value=_jwt(time.time() + 3600)) as get_access_token:
+        with _platform_job_token(return_value=_jwt(time.time() + 3600)) as get_host_access_token:
             with pytest.raises(ValidationError, match="Access token is expired"):
                 PlatformSettings(access_token=SecretStr(expired_job_env["UIPATH_ACCESS_TOKEN"]))
 
-        get_access_token.assert_not_called()
+        get_host_access_token.assert_not_called()
 
     def test_settings_with_a_refresh_token_fail_as_before(self, expired_job_env):
         with (

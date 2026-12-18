@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from contextvars import ContextVar
 from typing import Any, Self
 from urllib.parse import quote
 
@@ -40,10 +41,14 @@ from uipath.llm_client.settings.constants import (
     ApiType,
     RoutingMode,
 )
+from uipath.llm_client.settings.platform.job_token import can_report_job_token
 from uipath.llm_client.settings.platform.utils import (
     is_token_expired,
     try_parse_access_token,
 )
+
+# The job whose environment token __init__ is validating; validators run before __init__ can record it.
+_validating_job_key: ContextVar[str | None] = ContextVar("_validating_job_key", default=None)
 
 
 class PlatformBaseSettings(UiPathBaseSettings):
@@ -90,12 +95,20 @@ class PlatformBaseSettings(UiPathBaseSettings):
     def __init__(self, **values: Any) -> None:
         job_key = os.getenv(ENV_JOB_KEY)
         environment_token = os.getenv(ENV_UIPATH_ACCESS_TOKEN)
-        super().__init__(**values)
-        if (
+        token_from_job_environment = (
             job_key
             and environment_token
             and "access_token" not in values
             and ENV_UIPATH_ACCESS_TOKEN not in values
+        )
+        validating = _validating_job_key.set(job_key if token_from_job_environment else None)
+        try:
+            super().__init__(**values)
+        finally:
+            _validating_job_key.reset(validating)
+        if (
+            job_key
+            and token_from_job_environment
             and self.access_token.get_secret_value() == environment_token
         ):
             self._job_token_source = (job_key, self.access_token)
@@ -108,11 +121,26 @@ class PlatformBaseSettings(UiPathBaseSettings):
                 return job_key
         return None
 
+    def _job_replaces_token(self, access_token: str) -> bool:
+        # A later validation of this instance runs without __init__'s mark.
+        job_key = _validating_job_key.get() or self._environment_token_job_key
+        if (
+            job_key is None
+            or self.refresh_token is not None
+            or access_token != os.getenv(ENV_UIPATH_ACCESS_TOKEN)
+        ):
+            return False
+        return can_report_job_token(job_key)
+
     @model_validator(mode="after")
     def validate_environment(self) -> Self:
-        """Validate access token expiry and extract client_id."""
+        """Validate access token expiry and extract client_id.
+
+        A job's expired environment token passes when uipath-platform can report
+        the job's current token, because the client sends that one on each request.
+        """
         access_token = self.access_token.get_secret_value()
-        if is_token_expired(access_token):
+        if is_token_expired(access_token) and not self._job_replaces_token(access_token):
             raise ValueError(
                 "Access token is expired. Try running `uipath auth` to refresh the token."
             )

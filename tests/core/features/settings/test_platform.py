@@ -486,6 +486,11 @@ def _platform_job_token_async(**kwargs):
         yield get_access_token_async
 
 
+def _environment_fallback() -> str:
+    """What uipath-platform's get_access_token answers in a job without a host."""
+    return os.environ.get("UNATTENDED_USER_ACCESS_TOKEN") or os.environ["UIPATH_ACCESS_TOKEN"]
+
+
 class TestPlatformAuthRefresh:
     """Tests for PlatformAuth token refresh logic, on a uipath-platform before 0.3.47."""
 
@@ -915,6 +920,53 @@ class TestPlatformAuthJobToken:
         assert sent == ["Bearer host-1", "Bearer host-1"]
         assert auth.get_access_token() == "host-1"
 
+    def test_without_a_host_the_client_sends_its_own_token(self, job_env, monkeypatch):
+        monkeypatch.setenv("UNATTENDED_USER_ACCESS_TOKEN", "unattended-token")
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token(side_effect=_environment_fallback):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                client.get("https://example.com")
+
+        assert sent == ["Bearer test-access-token"]
+
+    async def test_async_without_a_host_the_client_sends_its_own_token(self, job_env, monkeypatch):
+        monkeypatch.setenv("UNATTENDED_USER_ACCESS_TOKEN", "unattended-token")
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(200)
+
+        with _platform_job_token_async(new=AsyncMock(side_effect=_environment_fallback)):
+            auth = PlatformSettings().build_auth_pipeline()
+            async with AsyncClient(transport=MockTransport(handle_request), auth=auth) as client:
+                await client.get("https://example.com")
+
+        assert sent == ["Bearer test-access-token"]
+
+    def test_without_a_host_a_401_takes_a_renewed_environment_token(self, job_env, monkeypatch):
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(
+                200 if request.headers["Authorization"] == "Bearer renewed-token" else 401
+            )
+
+        with _platform_job_token(side_effect=_environment_fallback):
+            auth = PlatformSettings().build_auth_pipeline()
+            monkeypatch.setenv("UIPATH_ACCESS_TOKEN", "renewed-token")
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                assert client.get("https://example.com").status_code == 200
+
+        assert sent == ["Bearer test-access-token", "Bearer renewed-token"]
+
     def test_pinned_tokens_and_other_jobs_tokens_stay_as_they_are(self, job_env, monkeypatch):
         with _platform_job_token(return_value="host-1") as get_access_token:
             pinned = PlatformSettings(
@@ -1015,6 +1067,26 @@ class TestPlatformSettingsJobToken:
             assert PlatformSettings.model_validate(settings) is settings
             assert Outer(settings=settings).settings is settings
             assert PlatformSettings.model_validate({})._environment_token_job_key == "job-1"
+
+    def test_without_a_host_passes_and_the_server_rejects_the_token(
+        self, expired_job_env, monkeypatch
+    ):
+        from uipath.llm_client.settings.utils import SingletonMeta
+
+        SingletonMeta._instances.clear()
+        monkeypatch.setenv("UNATTENDED_USER_ACCESS_TOKEN", _jwt(time.time() + 3600))
+        sent = []
+
+        def handle_request(request: Request) -> Response:
+            sent.append(request.headers["Authorization"])
+            return Response(401)
+
+        with _platform_job_token(side_effect=_environment_fallback):
+            auth = PlatformSettings().build_auth_pipeline()
+            with Client(transport=MockTransport(handle_request), auth=auth) as client:
+                assert client.get("https://example.com").status_code == 401
+
+        assert sent == [f"Bearer {expired_job_env['UIPATH_ACCESS_TOKEN']}"]
 
     def test_fails_on_a_uipath_platform_that_cannot_tell(self, expired_job_env):
         with _platform_job_token(new=None):

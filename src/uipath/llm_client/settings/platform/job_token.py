@@ -5,11 +5,15 @@ from collections.abc import Callable
 from typing import Any
 
 from uipath.platform import common as platform_common
-from uipath.platform.constants import ENV_JOB_KEY
+from uipath.platform.constants import (
+    ENV_JOB_KEY,
+    ENV_UIPATH_ACCESS_TOKEN,
+    ENV_UNATTENDED_USER_ACCESS_TOKEN,
+)
 
 
 def current_job_token(job_key: str) -> str | None:
-    """The token job ``job_key`` should send now, or None when it cannot be told."""
+    """The token job ``job_key``'s host gave now, or None when it gave none."""
     get_access_token = _platform_call("get_access_token", job_key)
     if get_access_token is None:
         return None
@@ -17,7 +21,7 @@ def current_job_token(job_key: str) -> str | None:
         token = get_access_token()
     except Exception:
         return None
-    return token if _runs(job_key) else None
+    return _host_answer(token, job_key)
 
 
 def can_report_job_token(job_key: str) -> bool:
@@ -34,7 +38,7 @@ async def current_job_token_async(job_key: str) -> str | None:
         token = await get_access_token_async()
     except Exception:
         return None
-    return token if _runs(job_key) else None
+    return _host_answer(token, job_key)
 
 
 def _platform_call(name: str, job_key: str) -> Callable[..., Any] | None:
@@ -42,6 +46,18 @@ def _platform_call(name: str, job_key: str) -> Callable[..., Any] | None:
     if not _runs(job_key):
         return None
     return getattr(platform_common, name, None)
+
+
+def _host_answer(token: str, job_key: str) -> str | None:
+    # Without a host, uipath-platform answers with a token from the environment, and the client keeps its own.
+    if not _runs(job_key) or token in _environment_tokens():
+        return None
+    return token
+
+
+def _environment_tokens() -> set[str]:
+    names = (ENV_UIPATH_ACCESS_TOKEN, ENV_UNATTENDED_USER_ACCESS_TOKEN)
+    return {token for name in names if (token := os.getenv(name))}
 
 
 def _runs(job_key: str) -> bool:

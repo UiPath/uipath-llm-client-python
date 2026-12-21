@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.4] - 2026-12-17
+
+### Changed
+- Bumped the `uipath-llm-client` floor to `>=1.24.3`, whose Platform clients send a job's current access token on every request, so jobs that outlive their first token keep working on `uipath` 2.16.9 and later.
+
 ## [1.24.3] - 2026-12-14
 
 ### Fixed

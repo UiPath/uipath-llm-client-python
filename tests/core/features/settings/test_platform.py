@@ -470,7 +470,7 @@ def _jwt(exp: float) -> str:
 
 
 def _platform_job_token(**kwargs):
-    """Stands in for uipath-platform's get_host_access_token, which 0.3.47 adds."""
+    """Stands in for uipath-platform's get_host_access_token, which 0.3.48 adds."""
     return patch.object(platform_common, "get_host_access_token", create=True, **kwargs)
 
 
@@ -487,7 +487,7 @@ def _platform_job_token_async(**kwargs):
 
 
 class TestPlatformAuthRefresh:
-    """Tests for PlatformAuth token refresh logic, on a uipath-platform before 0.3.47."""
+    """Tests for PlatformAuth token refresh logic, on a uipath-platform before 0.3.48."""
 
     @pytest.fixture(autouse=True)
     def clear_auth_singleton(self):

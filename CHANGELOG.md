@@ -5,7 +5,7 @@ All notable changes to `uipath_llm_client` (core package) will be documented in 
 ## [1.24.3] - 2026-12-17
 
 ### Fixed
-- Platform clients built from a job's environment send the job's current access token on each request, from `uipath.platform.common.get_host_access_token` (`get_host_access_token_async` in async clients), which `uipath-platform` 0.3.47 adds. From `uipath` 2.16.9, `UIPATH_ACCESS_TOKEN` keeps the job's starting token, so the 401 rotation from 1.23.4 alone finds nothing newer. When the job's host fails, a request goes out with the last token it gave. On a 401 the client asks once more and retries with a different token. With an older `uipath-platform`, clients behave as before. In a job without a host, they send their own token, as before.
+- Platform clients built from a job's environment send the job's current access token on each request, from `uipath.platform.common.get_host_access_token` (`get_host_access_token_async` in async clients), which `uipath-platform` 0.3.48 adds. From `uipath` 2.16.9, `UIPATH_ACCESS_TOKEN` keeps the job's starting token, so the 401 rotation from 1.23.4 alone finds nothing newer. When the job's host fails, a request goes out with the last token it gave. On a 401 the client asks once more and retries with a different token. With an older `uipath-platform`, clients behave as before. In a job without a host, they send their own token, as before.
 - Settings built in a job accept an expired `UIPATH_ACCESS_TOKEN` when `uipath-platform` can report the job's current token, so a model built after the starting token expired no longer fails with "Access token is expired".
 
 ## [1.24.2] - 2026-12-15

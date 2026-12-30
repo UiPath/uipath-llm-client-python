@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.24.5] - 2026-12-30
+
+### Security
+- Bumped the `litellm` extra from 1.83.7 to 1.114.1. 1.83.7 is affected by 11 published advisories, including CVE-2026-49468 (critical), CVE-2026-59822, CVE-2026-47101, CVE-2026-47102, CVE-2026-40217 and CVE-2026-145673 (high); 1.114.1 by none.
+
 ## [1.24.3] - 2026-12-17
 
 ### Fixed

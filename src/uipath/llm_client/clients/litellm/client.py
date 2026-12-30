@@ -17,7 +17,7 @@ import logging
 import os
 from collections.abc import Mapping, Sequence
 from functools import cached_property
-from typing import Any, Literal, Union
+from typing import Any, Literal, Union, cast
 
 from httpx import Request
 from pydantic import BaseModel
@@ -429,7 +429,7 @@ class UiPathLiteLLM:
             extra_headers=extra_headers,
             enable_json_schema_validation=enable_json_schema_validation,
         )
-        return litellm.completion(
+        response = litellm.completion(
             model=self._litellm_model,
             messages=messages,
             custom_llm_provider=self._custom_llm_provider,
@@ -441,6 +441,8 @@ class UiPathLiteLLM:
             **optional,
             **kwargs,
         )
+        # litellm types the sync call as possibly returning a coroutine; it only does for acompletion.
+        return cast(Union[ModelResponse, CustomStreamWrapper], response)
 
     async def acompletion(
         self,

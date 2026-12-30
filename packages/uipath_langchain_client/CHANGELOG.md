@@ -2,6 +2,12 @@
 
 All notable changes to `uipath_langchain_client` will be documented in this file.
 
+## [1.24.5] - 2026-12-30
+
+### Security
+- Bumped the `litellm` extra's `langchain-litellm` from 0.6.4 to 0.7.1. 0.6.4 capped `cryptography` below 47; 0.7.1 allows `cryptography` 50, which fixes CVE-2026-69247, CVE-2026-69248 and CVE-2026-69249.
+- Bumped the `uipath-llm-client` floor to `>=1.24.5`, whose `litellm` extra uses litellm 1.114.1.
+
 ## [1.24.4] - 2026-12-17
 
 ### Changed

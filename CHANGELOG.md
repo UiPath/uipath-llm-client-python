@@ -2,6 +2,11 @@
 
 All notable changes to `uipath_llm_client` (core package) will be documented in this file.
 
+## [1.24.5] - 2026-12-30
+
+### Security
+- Bumped the `litellm` extra from 1.83.7 to 1.114.1, which fixes CVE-2026-156181.
+
 ## [1.24.3] - 2026-12-17
 
 ### Fixed

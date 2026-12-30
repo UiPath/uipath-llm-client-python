@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "langchain>=1.2.15,<2.0.0",
-    "uipath-llm-client>=1.24.3,<2.0.0",
+    "uipath-llm-client>=1.24.5,<2.0.0",
 ]
 
 [project.optional-dependencies]
@@ -37,7 +37,7 @@ fireworks = [
     "langchain-fireworks>=1.1.0,<2.0.0",
 ]
 litellm = [
-    "langchain-litellm==0.6.4",
+    "langchain-litellm==0.7.1",
 ]
 all = [
     "uipath-langchain-client[openai,bedrock,google,anthropic,azure,vertexai,fireworks,litellm]"
